@@ -526,3 +526,118 @@ button:disabled {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ---- 多組 API 連線（語音辨識／AI 整理 API 頁） ---- */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.card-head .card-title {
+  margin: 0;
+}
+
+.card-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-tools select {
+  width: auto;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.profile-row {
+  display: grid;
+  grid-template-columns: 22px minmax(110px, 1.2fr) minmax(90px, 1.2fr) minmax(90px, 1fr) minmax(80px, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.profile-row:hover {
+  border-color: #93c5fd;
+}
+
+.profile-row.editing {
+  background: #eff6ff;
+  border-color: #3b82f6;
+}
+
+.profile-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.profile-model,
+.profile-host {
+  color: #6b7280;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-test {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-test.ok,
+.test-result.ok {
+  color: #15803d;
+}
+
+.profile-test.fail,
+.test-result.fail {
+  color: #dc2626;
+}
+
+button.profile-dot {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 2px solid #94a3b8;
+  border-radius: 50%;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+button.profile-dot:hover {
+  border-color: #3b82f6;
+  background: #ffffff;
+}
+
+button.profile-dot.on {
+  border-color: #3b82f6;
+  background: radial-gradient(circle, #3b82f6 0 4px, #ffffff 5px);
+}
+
+.test-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.test-result {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}

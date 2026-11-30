@@ -39,7 +39,7 @@ export function card(title, body) {
 export const textValue = (root, id) => root.querySelector(`#${id}`).value.trim();
 export const checkedValue = (root, id) => root.querySelector(`#${id}`).checked;
 
-function bindReveal(root) {
+export function bindReveal(root) {
   for (const btn of root.querySelectorAll("button.reveal")) {
     const input = root.querySelector(`#${btn.dataset.target}`);
     btn.addEventListener("click", () => {

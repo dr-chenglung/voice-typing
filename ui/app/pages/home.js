@@ -4,6 +4,7 @@ import * as api from "../api.js";
 import { escapeHtml as esc } from "../lib/html.js";
 import { hotkeyLabel, STYLE_CHOICES, styleChoiceFromConfig, endpointHost, setupWarnings } from "../lib/settings.js";
 import { latestEntry } from "../lib/history.js";
+import { activeName } from "../lib/profiles.js";
 
 let section = null;
 let ctx = null;
@@ -17,13 +18,18 @@ function infoRow(label, value, goTo) {
   return `<div class="info-row"><span class="info-label">${esc(label)}</span><span class="info-value">${esc(value)}</span>${changeButton(goTo)}</div>`;
 }
 
-/** 「模型 · 主機」，主機取自服務網址，一眼看得出是雲端還是自己的本機服務。 */
-function modelWithHost(model, url) {
-  return [model, endpointHost(url)].filter(Boolean).join(" · ");
+/** 「連線名稱 · 模型 · 主機」，主機取自服務網址，一眼看得出是雲端還是自己的本機服務。 */
+function connectionLabel(name, model, url) {
+  return [name, model, endpointHost(url)].filter(Boolean).join(" · ");
 }
 
 async function draw() {
-  const [cfg, history] = await Promise.all([api.getConfig(), api.getHistory()]);
+  const [cfg, history, sttList, llmList] = await Promise.all([
+    api.getConfig(),
+    api.getHistory(),
+    api.listProfiles("stt"),
+    api.listProfiles("llm"),
+  ]);
   const latest = latestEntry(history);
   const style = STYLE_CHOICES.find((c) => c.id === styleChoiceFromConfig(cfg));
   const warnings = setupWarnings(cfg);
@@ -49,8 +55,8 @@ async function draw() {
     ${warningHtml}
     <div class="card">
       <h2 class="card-title">目前使用</h2>
-      ${infoRow("語音辨識 API", modelWithHost(cfg.stt_model, cfg.stt_api_url), "stt")}
-      ${infoRow("AI 整理 API", llmUnused ? "未使用" : modelWithHost(cfg.llm_model, cfg.llm_api_url), "llm")}
+      ${infoRow("語音辨識 API", connectionLabel(activeName(sttList), cfg.stt_model, cfg.stt_api_url), "stt")}
+      ${infoRow("AI 整理 API", llmUnused ? "未使用" : connectionLabel(activeName(llmList), cfg.llm_model, cfg.llm_api_url), "llm")}
       ${infoRow("AI 整理風格", style.name, "style")}
       <div class="info-row">
         <span class="info-label">翻譯模式</span>
