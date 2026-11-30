@@ -17,6 +17,7 @@ mod history;
 mod hotkey;
 mod notify;
 mod overlay;
+mod profiles;
 mod sound;
 mod state;
 mod status;
