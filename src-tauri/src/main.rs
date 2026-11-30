@@ -66,6 +66,7 @@ fn main() {
             commands::save_profile,
             commands::delete_profile,
             commands::set_active_profile,
+            commands::test_profile,
             status::get_status,
         ])
         .setup(move |app| {

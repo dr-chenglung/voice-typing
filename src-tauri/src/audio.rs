@@ -529,6 +529,11 @@ fn resample_linear(input: &[f32], in_rate: u32, out_rate: u32) -> Vec<f32> {
     out
 }
 
+/// 測試連線用：`ms` 毫秒的全靜音 16kHz 單聲道 WAV（只在記憶體）。
+pub fn silent_wav(ms: u32) -> Result<Vec<u8>> {
+    encode_wav_16k(&vec![0.0; (16 * ms) as usize])
+}
+
 /// f32 [-1,1] → 16-bit PCM mono 16kHz WAV bytes。
 fn encode_wav_16k(samples: &[f32]) -> Result<Vec<u8>> {
     let spec = hound::WavSpec {
@@ -555,6 +560,17 @@ fn encode_wav_16k(samples: &[f32]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silent_wav_is_one_second_16k_mono() {
+        let wav = silent_wav(1000).unwrap();
+        let mut r = hound::WavReader::new(std::io::Cursor::new(wav)).unwrap();
+        assert_eq!(r.spec().sample_rate, 16_000);
+        assert_eq!(r.spec().channels, 1);
+        let samples: Vec<i16> = r.samples::<i16>().map(|s| s.unwrap()).collect();
+        assert_eq!(samples.len(), 16_000);
+        assert!(samples.iter().all(|&s| s == 0));
+    }
 
     const RATE: u32 = 16_000;
 
