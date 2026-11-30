@@ -69,6 +69,9 @@ fn main() {
 
             // 設定檔讀取需要 app_config_dir()，只能在 setup 階段（已有 AppHandle）才做。
             let cfg = config::Config::load(&handle).expect("載入設定失敗");
+            if let Some(msg) = &cfg.startup_notice {
+                notify::show(&handle, "連線設定已重建", msg);
+            }
             let hotkey = hotkey::parse_key(&cfg.hotkey).unwrap_or_else(|| {
                 // 降級而非 panic：舊版設定視窗曾短暫提供過的熱鍵選項（如 scroll_lock）
                 // 若殘留在 config.toml，不能讓 release 版（隱藏 console）直接啟動失敗、

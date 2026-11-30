@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
+use crate::profiles::{self, Endpoint, Kind, ProfileList, Profiles};
+
 /// 自訂整理提示詞的檔名，放在 `app_config_dir()`。獨立於 config.toml：舊版 0.2.x 存檔時
 /// 會洗掉它不認得的欄位，文字放在另一個檔案才不會因為切回舊版而遺失。
 const CUSTOM_PROMPT_FILE: &str = "custom_prompt.txt";
@@ -55,6 +57,13 @@ pub struct Config {
     /// 自訂提示詞全文，啟動時從 `custom_prompt.txt` 載入；`#[serde(skip)]` 讓它不會寫進 config.toml。
     #[serde(skip)]
     pub custom_prompt: String,
+    /// 多組 API 連線清單，存在 `api_profiles.json`（不進 config.toml，理由同 `custom_prompt`）。
+    /// 上面的 `stt_*`／`llm_*` 六個欄位永遠等於各自「使用中」那組，由 `sync_active` 同步。
+    #[serde(skip)]
+    pub profiles: Profiles,
+    /// 載入時發生、需要讓使用者知道的事（例如連線設定檔壞掉已重建），由 main.rs 發通知。
+    #[serde(skip)]
+    pub startup_notice: Option<String>,
 }
 
 fn default_stt_api_url() -> String {
@@ -98,6 +107,19 @@ impl Config {
         };
         if let Ok(dir) = config_dir(app) {
             cfg.custom_prompt = read_custom_prompt(&dir);
+            let loaded = profiles::load_or_init(&dir, &cfg.endpoint(Kind::Stt), &cfg.endpoint(Kind::Llm));
+            cfg.profiles = loaded.profiles;
+            cfg.startup_notice = loaded.notice;
+            if loaded.changed {
+                if let Err(e) = profiles::write(&dir, &cfg.profiles) {
+                    eprintln!("[config] 寫入連線設定檔失敗：{e}");
+                }
+            }
+        } else {
+            cfg.profiles = Profiles {
+                stt: ProfileList::new_default(Kind::Stt, &cfg.endpoint(Kind::Stt)),
+                llm: ProfileList::new_default(Kind::Llm, &cfg.endpoint(Kind::Llm)),
+            };
         }
         if cfg.normalize_custom_prompt() {
             eprintln!("[config] use_custom_prompt 為開啟，但找不到自訂提示詞（custom_prompt.txt），已暫時改用內建風格");
@@ -148,7 +170,43 @@ impl Config {
         let s = toml::to_string_pretty(self).context("設定序列化失敗")?;
         std::fs::write(&path, s).with_context(|| format!("寫入設定檔失敗: {}", path.display()))?;
         println!("[config] 已儲存設定檔: {}", path.display());
+        // 順序固定：先 config.toml 再連線清單。中途中斷時，下次啟動的對帳會發現單組欄位
+        // 等於清單中的另一組而自動切過去（見 `ProfileList::reconcile`）。
+        profiles::write(&config_dir(app)?, &self.profiles)?;
         Ok(())
+    }
+
+    /// 某種類目前生效的三個值（就是 config.toml 的單組欄位）。
+    pub fn endpoint(&self, kind: Kind) -> Endpoint {
+        match kind {
+            Kind::Stt => Endpoint {
+                api_url: self.stt_api_url.clone(),
+                api_key: self.stt_api_key.clone(),
+                model: self.stt_model.clone(),
+            },
+            Kind::Llm => Endpoint {
+                api_url: self.llm_api_url.clone(),
+                api_key: self.llm_api_key.clone(),
+                model: self.llm_model.clone(),
+            },
+        }
+    }
+
+    pub fn set_endpoint(&mut self, kind: Kind, e: &Endpoint) {
+        let (url, key, model) = match kind {
+            Kind::Stt => (&mut self.stt_api_url, &mut self.stt_api_key, &mut self.stt_model),
+            Kind::Llm => (&mut self.llm_api_url, &mut self.llm_api_key, &mut self.llm_model),
+        };
+        *url = e.api_url.clone();
+        *key = e.api_key.trim().to_string();
+        *model = e.model.clone();
+    }
+
+    /// 把清單中「使用中」那組寫進單組欄位。這是單組欄位唯一的寫入點（啟動對帳除外，那時方向相反）。
+    pub fn sync_active(&mut self, kind: Kind) {
+        if let Some(e) = self.profiles.get(kind).active_profile().map(|p| p.endpoint()) {
+            self.set_endpoint(kind, &e);
+        }
     }
 }
 
@@ -219,6 +277,47 @@ fn find_config(app: &AppHandle) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profiles::{Endpoint, Kind, Profile, ProfileList};
+
+    fn prof(id: &str, url: &str, key: &str, model: &str) -> Profile {
+        Profile {
+            id: id.into(),
+            name: id.into(),
+            api_url: url.into(),
+            api_key: key.into(),
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn config_toml_has_no_profile_fields() {
+        let mut cfg: Config = toml::from_str("").unwrap();
+        cfg.profiles.stt = ProfileList { active: "stt-1".into(), profiles: vec![prof("stt-1", "u", "k", "m")] };
+        cfg.startup_notice = Some("x".into());
+        let s = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!s.contains("profiles"));
+        assert!(!s.contains("startup_notice"));
+        assert!(!s.contains("stt-1"));
+    }
+
+    #[test]
+    fn sync_active_copies_active_profile_into_flat_fields() {
+        let mut cfg: Config = toml::from_str("").unwrap();
+        let stt_before = cfg.endpoint(Kind::Stt);
+        cfg.profiles.llm = ProfileList {
+            active: "llm-2".into(),
+            profiles: vec![prof("llm-1", "u1", "k1", "m1"), prof("llm-2", "u2", "k2", "m2")],
+        };
+        cfg.sync_active(Kind::Llm);
+        assert_eq!(cfg.llm_api_url, "u2");
+        assert_eq!(cfg.llm_api_key, "k2");
+        assert_eq!(cfg.llm_model, "m2");
+        assert_eq!(cfg.endpoint(Kind::Stt), stt_before);
+        assert_eq!(
+            cfg.endpoint(Kind::Llm),
+            Endpoint { api_url: "u2".into(), api_key: "k2".into(), model: "m2".into() }
+        );
+    }
 
     #[test]
     fn target_language_default_is_english() {
