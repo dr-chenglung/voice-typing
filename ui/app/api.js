@@ -39,3 +39,14 @@ export const getStylePrompts = () => invoke("get_style_prompts");
 /** 存自訂提示詞（Rust 端寫在獨立檔案，不進 config.toml）。目前選著自訂時不可存成空白。 */
 export const saveCustomPrompt = (text) => invoke("save_custom_prompt", { text });
 export const clearHistory = () => invoke("clear_history");
+
+// ---- 多組 API 連線（kind 為 "stt" 或 "llm"） ----
+
+/** { active, profiles: [{ id, name, api_url, api_key, model }] } */
+export const listProfiles = (kind) => invoke("list_profiles", { kind });
+/** 新增（id 空白）或更新一組連線，回傳存好的那組（含新 id）。 */
+export const saveProfile = (kind, profile) => invoke("save_profile", { kind, profile });
+export const deleteProfile = (kind, id) => invoke("delete_profile", { kind, id });
+export const setActiveProfile = (kind, id) => invoke("set_active_profile", { kind, id });
+/** 用表單目前的值實際呼叫一次 API：{ ok, elapsed_ms, message }。 */
+export const testProfile = (kind, profile) => invoke("test_profile", { kind, profile });
