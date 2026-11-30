@@ -1,7 +1,7 @@
 //! 設定視窗用的 IPC commands（規格新增功能）。
 //! API key 會明文回傳前端（2026-10 使用者要求）：設定頁預設以圓點遮住、按眼睛按鈕才顯示。
 //! 原本只回報「是否已設定」、欄位永遠空白，使用者看不出已填哪一把而困惑；金鑰本來就以
-//! 明文存在 %APPDATA% 的 config.toml，前端遮不遮對安全性影響不大。`save_config` 以欄位
+//! 明文存在 %APPDATA% 的 config.toml，前端遮不遮對安全性影響不大。連線清單（`save_profile`）以欄位
 //! 內容為準，留空代表清除金鑰。
 
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::config::Config;
 use crate::history::{self, HistoryEntry};
+use crate::profiles::{Kind, Profile, ProfileList};
 use crate::transcribe;
 
 #[derive(Serialize)]
@@ -37,16 +38,6 @@ pub struct ConfigView {
 
 #[derive(Deserialize)]
 pub struct ConfigUpdate {
-    /// 欄位內容即為要使用的 API key，留空＝清除。
-    pub stt_api_key: String,
-    pub stt_api_url: String,
-    pub stt_model: String,
-
-    /// 欄位內容即為要使用的 API key，留空＝清除。
-    pub llm_api_key: String,
-    pub llm_api_url: String,
-    pub llm_model: String,
-
     pub enable_correction: bool,
     pub hotkey: String,
 
@@ -115,22 +106,85 @@ pub fn save_config(
         let mut c = cfg.lock().unwrap();
         // 選「自訂」但自訂文字還是空的：整個存檔拒絕、不改任何設定。
         validate_custom_prompt(update.use_custom_prompt, &c.custom_prompt)?;
-        c.stt_api_key = update.stt_api_key.trim().to_string();
-        c.stt_api_url = update.stt_api_url;
-        c.stt_model = update.stt_model;
-        c.llm_api_key = update.llm_api_key.trim().to_string();
-        c.llm_api_url = update.llm_api_url;
-        c.llm_model = update.llm_model;
-        c.enable_correction = update.enable_correction;
-        c.hotkey = update.hotkey;
-        c.vocabulary = update.vocabulary;
-        c.enable_formatting = update.enable_formatting;
-        c.use_custom_prompt = update.use_custom_prompt;
-        c.target_language = update.target_language;
-        c.translate_mode_active = update.translate_mode_active;
+        apply_update(&mut c, update);
         c.clone()
     };
     snapshot.save(&app).map_err(|e| e.to_string())
+}
+
+/// 把設定頁的一般欄位套用到 `Config`。API 連線（`stt_*`／`llm_*`）不在這裡：它們只能經由
+/// 連線清單的指令修改，否則其他頁用舊畫面存檔時會把剛切換的使用中連線蓋回舊值。
+fn apply_update(c: &mut Config, update: ConfigUpdate) {
+    c.enable_correction = update.enable_correction;
+    c.hotkey = update.hotkey;
+    c.vocabulary = update.vocabulary;
+    c.enable_formatting = update.enable_formatting;
+    c.use_custom_prompt = update.use_custom_prompt;
+    c.target_language = update.target_language;
+    c.translate_mode_active = update.translate_mode_active;
+}
+
+/// 修改某種類的連線清單；成功後把使用中那組同步進單組欄位（`Config::sync_active`）。
+/// 失敗時 `f` 不會改動清單（`ProfileList` 的方法都是先檢查再修改），設定維持原樣。
+fn apply_profile_change<R>(
+    c: &mut Config,
+    kind: Kind,
+    f: impl FnOnce(&mut ProfileList) -> Result<R, String>,
+) -> Result<R, String> {
+    let r = f(c.profiles.get_mut(kind))?;
+    c.sync_active(kind);
+    Ok(r)
+}
+
+/// 共用流程：鎖內修改並複製快照、放鎖後再存檔（鎖的順序規則見 CLAUDE.md）。
+fn change_profiles<R>(
+    app: &AppHandle,
+    cfg: &State<'_, Arc<Mutex<Config>>>,
+    kind: Kind,
+    f: impl FnOnce(&mut ProfileList) -> Result<R, String>,
+) -> Result<R, String> {
+    let (r, snapshot) = {
+        let mut c = cfg.lock().unwrap();
+        let r = apply_profile_change(&mut c, kind, f)?;
+        (r, c.clone())
+    };
+    snapshot.save(app).map_err(|e| e.to_string())?;
+    Ok(r)
+}
+
+#[tauri::command]
+pub fn list_profiles(cfg: State<'_, Arc<Mutex<Config>>>, kind: Kind) -> ProfileList {
+    cfg.lock().unwrap().profiles.get(kind).clone()
+}
+
+#[tauri::command]
+pub fn save_profile(
+    app: AppHandle,
+    cfg: State<'_, Arc<Mutex<Config>>>,
+    kind: Kind,
+    profile: Profile,
+) -> Result<Profile, String> {
+    change_profiles(&app, &cfg, kind, |l| l.upsert(kind, profile))
+}
+
+#[tauri::command]
+pub fn delete_profile(
+    app: AppHandle,
+    cfg: State<'_, Arc<Mutex<Config>>>,
+    kind: Kind,
+    id: String,
+) -> Result<(), String> {
+    change_profiles(&app, &cfg, kind, |l| l.delete(&id))
+}
+
+#[tauri::command]
+pub fn set_active_profile(
+    app: AppHandle,
+    cfg: State<'_, Arc<Mutex<Config>>>,
+    kind: Kind,
+    id: String,
+) -> Result<(), String> {
+    change_profiles(&app, &cfg, kind, |l| l.set_active(&id))
 }
 
 /// 選「自訂」時，自訂提示詞不可是空的（空白也算空），否則存檔會讓整理步驟送出空的 system prompt。
@@ -240,12 +294,6 @@ mod tests {
 
     fn sample_update(hotkey: &str, target_language: &str, translate_mode_active: bool) -> ConfigUpdate {
         ConfigUpdate {
-            stt_api_key: String::new(),
-            stt_api_url: String::new(),
-            stt_model: String::new(),
-            llm_api_key: String::new(),
-            llm_api_url: String::new(),
-            llm_model: String::new(),
             enable_correction: true,
             hotkey: hotkey.to_string(),
             vocabulary: String::new(),
@@ -292,5 +340,64 @@ mod tests {
     fn validate_config_update_accepts_valid_update() {
         let update = sample_update("right_alt", "English", true);
         assert!(validate_config_update(&update).is_ok());
+    }
+
+
+    fn prof(id: &str, url: &str, key: &str, model: &str) -> Profile {
+        Profile { id: id.into(), name: id.into(), api_url: url.into(), api_key: key.into(), model: model.into() }
+    }
+
+    fn cfg_with_two(kind: Kind) -> Config {
+        let mut c: Config = toml::from_str("").unwrap();
+        let p = kind.prefix();
+        *c.profiles.get_mut(kind) = ProfileList {
+            active: format!("{p}-1"),
+            profiles: vec![prof(&format!("{p}-1"), "u1", "k1", "m1"), prof(&format!("{p}-2"), "u2", "k2", "m2")],
+        };
+        c.sync_active(kind);
+        c
+    }
+
+    #[test]
+    fn saving_active_profile_updates_flat_fields() {
+        let mut c = cfg_with_two(Kind::Stt);
+        apply_profile_change(&mut c, Kind::Stt, |l| l.upsert(Kind::Stt, prof("stt-1", "u1", "k1", "new-model"))).unwrap();
+        assert_eq!(c.stt_model, "new-model");
+    }
+
+    #[test]
+    fn saving_inactive_profile_leaves_flat_fields() {
+        let mut c = cfg_with_two(Kind::Stt);
+        apply_profile_change(&mut c, Kind::Stt, |l| l.upsert(Kind::Stt, prof("stt-2", "x", "y", "z"))).unwrap();
+        assert_eq!((c.stt_api_url.as_str(), c.stt_api_key.as_str(), c.stt_model.as_str()), ("u1", "k1", "m1"));
+    }
+
+    #[test]
+    fn set_active_updates_flat_fields() {
+        let mut c = cfg_with_two(Kind::Llm);
+        apply_profile_change(&mut c, Kind::Llm, |l| l.set_active("llm-2")).unwrap();
+        assert_eq!((c.llm_api_url.as_str(), c.llm_api_key.as_str(), c.llm_model.as_str()), ("u2", "k2", "m2"));
+    }
+
+    #[test]
+    fn failed_change_leaves_config_untouched() {
+        let mut c = cfg_with_two(Kind::Llm);
+        let before = c.profiles.clone();
+        let flat_before = c.endpoint(Kind::Llm);
+        assert!(apply_profile_change(&mut c, Kind::Llm, |l| l.delete("llm-1")).is_err());
+        assert_eq!(c.profiles, before);
+        assert_eq!(c.endpoint(Kind::Llm), flat_before);
+    }
+
+    #[test]
+    fn save_config_does_not_touch_api_fields() {
+        let mut c = cfg_with_two(Kind::Stt);
+        let stt = c.endpoint(Kind::Stt);
+        let llm = c.endpoint(Kind::Llm);
+        apply_update(&mut c, sample_update("right_ctrl", "Japanese", true));
+        assert_eq!(c.endpoint(Kind::Stt), stt);
+        assert_eq!(c.endpoint(Kind::Llm), llm);
+        assert_eq!(c.hotkey, "right_ctrl");
+        assert_eq!(c.target_language, "Japanese");
     }
 }
