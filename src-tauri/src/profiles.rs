@@ -5,6 +5,7 @@
 //! 永遠等於「使用中」那一組（由 `Config::sync_active` 同步），錄音流程只讀那六個欄位。
 
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 const NOT_FOUND: &str = "找不到這組連線，可能已被刪除";
 
@@ -196,6 +197,67 @@ impl ProfileList {
     }
 }
 
+pub const PROFILES_FILE: &str = "api_profiles.json";
+pub const BROKEN_FILE: &str = "api_profiles.broken.json";
+
+/// `load_or_init` 的結果：`changed` 為 true 時呼叫端要把清單寫回檔案；
+/// `notice` 有值時要發系統通知（檔案壞掉、已重建）。
+pub struct Loaded {
+    pub profiles: Profiles,
+    pub changed: bool,
+    pub notice: Option<String>,
+}
+
+/// 讀連線清單並與 config.toml 的單組欄位對帳（設計文件 §6）。
+/// 檔案不存在、壞掉、某種類清單為空，都用單組欄位重建「預設」那組。
+pub fn load_or_init(dir: &Path, stt_flat: &Endpoint, llm_flat: &Endpoint) -> Loaded {
+    let path = dir.join(PROFILES_FILE);
+    let mut notice = None;
+    let parsed: Option<Profiles> = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("[profiles] {} 格式錯誤：{e}", path.display());
+                if let Err(e) = std::fs::rename(&path, dir.join(BROKEN_FILE)) {
+                    eprintln!("[profiles] 無法保留壞掉的連線設定檔：{e}");
+                }
+                notice = Some(format!(
+                    "連線設定檔 {PROFILES_FILE} 已損壞，已改名為 {BROKEN_FILE} 保留，並用目前設定重建一組「預設」連線"
+                ));
+                None
+            }
+        },
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[profiles] 讀取 {} 失敗：{e}", path.display());
+            }
+            None
+        }
+    };
+
+    let mut changed = parsed.is_none();
+    let mut profiles = parsed.unwrap_or_default();
+    for (kind, flat) in [(Kind::Stt, stt_flat), (Kind::Llm, llm_flat)] {
+        let list = profiles.get_mut(kind);
+        if list.profiles.is_empty() {
+            *list = ProfileList::new_default(kind, flat);
+            changed = true;
+        } else if list.reconcile(flat) {
+            changed = true;
+        }
+    }
+    Loaded { profiles, changed, notice }
+}
+
+/// 寫出連線清單；資料夾不存在時先建立。
+pub fn write(dir: &Path, p: &Profiles) -> anyhow::Result<()> {
+    use anyhow::Context;
+    std::fs::create_dir_all(dir).with_context(|| format!("建立設定目錄失敗: {}", dir.display()))?;
+    let path = dir.join(PROFILES_FILE);
+    let text = serde_json::to_string_pretty(p).context("連線設定序列化失敗")?;
+    std::fs::write(&path, text).with_context(|| format!("寫入連線設定檔失敗: {}", path.display()))
+}
+
 /// 測試連線前的檢查：缺欄位就不送請求，直接回原因。
 pub fn precheck(p: &Profile) -> Option<String> {
     if p.api_key.trim().is_empty() {
@@ -358,6 +420,79 @@ mod tests {
         assert!(l.reconcile(&ep("u3", "k3", "m3")));
         assert_eq!(l.active, "stt-1");
         assert_eq!(l.profiles[0].endpoint(), ep("u3", "k3", "m3"));
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vt-profiles-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn missing_file_creates_default_from_flat() {
+        let d = temp_dir("missing");
+        let got = load_or_init(&d, &ep("su", "sk", "sm"), &ep("lu", "lk", "lm"));
+        assert!(got.changed);
+        assert_eq!(got.notice, None);
+        assert_eq!(got.profiles.stt.profiles[0].name, "預設");
+        assert_eq!(got.profiles.stt.active_profile().unwrap().endpoint(), ep("su", "sk", "sm"));
+        assert_eq!(got.profiles.llm.active_profile().unwrap().endpoint(), ep("lu", "lk", "lm"));
+    }
+
+    #[test]
+    fn existing_file_round_trips() {
+        let d = temp_dir("roundtrip");
+        let p = Profiles {
+            stt: list(
+                "stt-2",
+                vec![prof("stt-1", "A", "u1", "k1", "m1"), prof("stt-2", "B", "u2", "k2", "m2")],
+            ),
+            llm: list("llm-1", vec![prof("llm-1", "C", "u3", "k3", "m3")]),
+        };
+        write(&d, &p).unwrap();
+        let got = load_or_init(&d, &ep("u2", "k2", "m2"), &ep("u3", "k3", "m3"));
+        assert!(!got.changed);
+        assert_eq!(got.profiles, p);
+    }
+
+    #[test]
+    fn empty_list_is_rebuilt_from_flat_fields() {
+        let d = temp_dir("empty");
+        let p = Profiles {
+            stt: ProfileList::default(),
+            llm: list("llm-1", vec![prof("llm-1", "C", "u3", "k3", "m3")]),
+        };
+        write(&d, &p).unwrap();
+        let got = load_or_init(&d, &ep("su", "sk", "sm"), &ep("u3", "k3", "m3"));
+        assert!(got.changed);
+        assert_eq!(got.profiles.stt.profiles[0].name, "預設");
+        assert_eq!(got.profiles.stt.active_profile().unwrap().endpoint(), ep("su", "sk", "sm"));
+        assert_eq!(got.profiles.llm, p.llm);
+    }
+
+    #[test]
+    fn broken_file_is_kept_and_rebuilt() {
+        let d = temp_dir("broken");
+        std::fs::write(d.join(PROFILES_FILE), "{not json").unwrap();
+        let got = load_or_init(&d, &ep("su", "sk", "sm"), &ep("lu", "lk", "lm"));
+        assert!(got.changed);
+        assert!(got.notice.as_deref().unwrap().contains("api_profiles.broken.json"));
+        assert_eq!(std::fs::read_to_string(d.join(BROKEN_FILE)).unwrap(), "{not json");
+        assert_eq!(got.profiles.stt.profiles[0].name, "預設");
+    }
+
+    #[test]
+    fn flat_fields_from_old_version_win() {
+        let d = temp_dir("oldwins");
+        let p = Profiles {
+            stt: list("stt-1", vec![prof("stt-1", "A", "u", "old", "m")]),
+            llm: list("llm-1", vec![prof("llm-1", "C", "u3", "k3", "m3")]),
+        };
+        write(&d, &p).unwrap();
+        let got = load_or_init(&d, &ep("u", "new", "m"), &ep("u3", "k3", "m3"));
+        assert!(got.changed);
+        assert_eq!(got.profiles.stt.profiles[0].api_key, "new");
     }
 
     #[test]
