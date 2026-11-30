@@ -119,6 +119,9 @@ impl ProfileList {
     pub fn upsert(&mut self, kind: Kind, mut p: Profile) -> Result<Profile, String> {
         p.name = p.name.trim().to_string();
         p.api_key = p.api_key.trim().to_string();
+        // 從文件複製時常夾帶前後空白，畫面上看不出來，模型名稱帶空白會被供應商回「找不到模型」。
+        p.api_url = p.api_url.trim().to_string();
+        p.model = p.model.trim().to_string();
         if p.name.is_empty() {
             return Err("名稱不可空白".to_string());
         }
@@ -320,6 +323,14 @@ mod tests {
         let saved = l.upsert(Kind::Stt, prof("", "  Groq ", "u", " gsk ", "m")).unwrap();
         assert_eq!(saved.name, "Groq");
         assert_eq!(saved.api_key, "gsk");
+    }
+
+    #[test]
+    fn upsert_trims_url_and_model() {
+        let mut l = list("stt-1", vec![prof("stt-1", "A", "u", "k", "m")]);
+        let saved = l.upsert(Kind::Stt, prof("", "B", " https://x/v1 ", "k", " gpt-4o-mini-transcribe ")).unwrap();
+        assert_eq!(saved.api_url, "https://x/v1");
+        assert_eq!(saved.model, "gpt-4o-mini-transcribe");
     }
 
     #[test]

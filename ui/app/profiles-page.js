@@ -5,7 +5,7 @@
 import * as api from "./api.js";
 import { escapeHtml as esc } from "./lib/html.js";
 import { endpointHost } from "./lib/settings.js";
-import { TEMPLATES, blankProfile, fromTemplate, formatTestResult, isFormDirty } from "./lib/profiles.js";
+import { TEMPLATES, blankProfile, fromTemplate, formatTestResult, isFormDirty, resultFor } from "./lib/profiles.js";
 import { card, hint, keyInput, textInput, bindReveal } from "./form-page.js";
 
 const TEST_NOTE = "會實際呼叫一次 API，雲端服務會用掉一次請求額度。";
@@ -21,8 +21,10 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
     list: { active: "", profiles: [] },
     form: blankProfile(), // 表單目前內容
     saved: null, // 表單對應的已存內容；null＝新增中、尚未存檔
-    results: new Map(), // profile id → 最近一次測試結果（只在記憶體）
-    formResult: null, // 表單上顯示的測試結果
+    // 測試結果一律存成 { result, snapshot }，snapshot 是測試當時送出的內容；顯示前用 resultFor
+    // 比對，內容不同（例如測的是沒存的新金鑰）就不顯示，避免清單上出現不代表實際內容的 ✓。
+    results: new Map(), // profile id → 最近一次測試（只在記憶體）
+    formEntry: null, // 表單最近一次測試
     testing: false,
     status: { text: "", error: false },
   };
@@ -39,14 +41,14 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
   function edit(profile) {
     state.saved = profile ? { ...profile } : null;
     state.form = profile ? { ...profile } : blankProfile();
-    state.formResult = profile ? state.results.get(profile.id) ?? null : null;
+    state.formEntry = profile ? state.results.get(profile.id) ?? null : null;
     render();
   }
 
   function startNew(profile) {
     state.saved = null;
     state.form = profile;
-    state.formResult = null;
+    state.formEntry = null;
     state.status = { text: "", error: false };
     render();
   }
@@ -69,7 +71,7 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
   function rowHtml(p) {
     const active = p.id === state.list.active;
     const editing = p.id === state.saved?.id;
-    const r = state.results.get(p.id);
+    const r = resultFor(state.results.get(p.id), p);
     const result = r ? formatTestResult(r) : null;
     return `<div class="profile-row${editing ? " editing" : ""}" data-id="${esc(p.id)}">
       <button type="button" class="profile-dot${active ? " on" : ""}" data-activate="${esc(p.id)}"
@@ -87,7 +89,7 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
     const templateOptions = TEMPLATES[kind]
       .map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`)
       .join("");
-    const formResult = state.formResult ? formatTestResult(state.formResult) : null;
+    const formResult = formResultView();
     const prefix = `${kind}_`;
 
     section.innerHTML = `
@@ -129,11 +131,22 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
     bind(prefix);
   }
 
+  /** 表單上要顯示的測試結果：只有表單內容仍和測試時相同才顯示。 */
+  function formResultView() {
+    const r = resultFor(state.formEntry, state.form);
+    return r ? formatTestResult(r) : null;
+  }
+
   function bind(prefix) {
     const $ = (id) => section.querySelector(`#${prefix}${id}`);
     for (const field of ["name", "api_key", "api_url", "model"]) {
       $(field).addEventListener("input", (ev) => {
         state.form[field] = ev.target.value;
+        // 不整頁重畫（會讓輸入框失去焦點），只更新測試結果那一行：改了內容，舊結果就不再適用。
+        const view = formResultView();
+        const el = section.querySelector(".test-result");
+        el.textContent = view?.text ?? "";
+        el.className = `test-result ${view ? (view.ok ? "ok" : "fail") : ""}`;
       });
     }
 
@@ -193,13 +206,10 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
       return;
     }
     state.list = await api.listProfiles(kind);
-    const keepResult = state.formResult;
+    const formEntry = state.formEntry;
+    // 先測再存：表單上的測試結果改記到這組 id 上（顯示時仍會比對內容，存的值不同就不會出現）。
+    if (formEntry && resultFor(formEntry, saved)) state.results.set(saved.id, formEntry);
     edit(saved);
-    // 新增時先測再存：把表單上的結果掛到新 id 上，清單那列也看得到。
-    if (keepResult && !state.results.has(saved.id)) {
-      state.results.set(saved.id, keepResult);
-      state.formResult = keepResult;
-    }
     setStatus("已儲存");
     ctx.refreshStatus();
   }
@@ -228,7 +238,7 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
     const testedId = state.saved?.id ?? null;
     const profile = { ...state.form, id: testedId ?? "" };
     state.testing = true;
-    state.formResult = null;
+    state.formEntry = null;
     render();
     let result;
     try {
@@ -237,9 +247,11 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
       result = { ok: false, elapsed_ms: 0, message: String(err) };
     }
     state.testing = false;
-    // 結果以 id 記在清單上；測試期間若已切到別組，表單上不顯示這次結果。
-    if (testedId) state.results.set(testedId, result);
-    if ((state.saved?.id ?? null) === testedId) state.formResult = result;
+    const entry = { result, snapshot: profile };
+    // 記在測試對象的 id 上；清單那列只有在存的內容和測試時相同才會顯示（見 resultFor）。
+    // 測試期間被刪掉的連線不再記錄，避免同一個 id 之後配給新連線時撿到舊結果。
+    if (testedId && state.list.profiles.some((p) => p.id === testedId)) state.results.set(testedId, entry);
+    if ((state.saved?.id ?? null) === testedId) state.formEntry = entry;
     render();
   }
 
