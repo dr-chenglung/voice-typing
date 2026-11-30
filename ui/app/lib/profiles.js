@@ -57,3 +57,16 @@ export function isFormDirty(form, saved) {
   const base = saved ?? blankProfile();
   return FIELDS.some((f) => (form[f] ?? "") !== (base[f] ?? ""));
 }
+
+const TESTED_FIELDS = ["api_url", "api_key", "model"];
+
+/**
+ * 測試結果只代表「當時送出的那組網址／金鑰／模型」。entry 為 { result, snapshot }；
+ * profile（清單那列或表單）的這三個值和 snapshot 完全相同才回傳結果，否則回 null。
+ * 避免「表單貼新金鑰測過 ✓、沒存就離開，清單那列還掛著 ✓」這種誤導。名稱不影響連線，不比對。
+ */
+export function resultFor(entry, profile) {
+  if (!entry) return null;
+  const same = TESTED_FIELDS.every((f) => String(profile[f] ?? "").trim() === String(entry.snapshot[f] ?? "").trim());
+  return same ? entry.result : null;
+}

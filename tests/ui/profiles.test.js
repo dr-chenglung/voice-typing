@@ -8,6 +8,7 @@ import {
   formatTestResult,
   activeName,
   isFormDirty,
+  resultFor,
 } from "../../ui/app/lib/profiles.js";
 
 test("uniqueName adds a number when taken", () => {
@@ -65,4 +66,15 @@ test("isFormDirty", () => {
   assert.equal(isFormDirty({ ...saved, api_key: "k2" }, saved), true);
   assert.equal(isFormDirty(blankProfile(), null), false);
   assert.equal(isFormDirty({ ...blankProfile(), name: "x" }, null), true);
+});
+
+test("resultFor shows a result only for the exact values that were tested", () => {
+  const tested = { id: "stt-2", name: "OpenAI", api_url: "u", api_key: "new-key", model: "m" };
+  const entry = { result: { ok: true, elapsed_ms: 900, message: "連線成功" }, snapshot: { ...tested } };
+  assert.deepEqual(resultFor(entry, tested), entry.result);
+  // 測的是表單上未存的新金鑰，清單那列存的仍是舊金鑰：不可顯示 ✓
+  assert.equal(resultFor(entry, { ...tested, api_key: "old-key" }), null);
+  // 測過之後又改了模型：結果不再代表目前的內容
+  assert.equal(resultFor(entry, { ...tested, model: "m2" }), null);
+  assert.equal(resultFor(undefined, tested), null);
 });
