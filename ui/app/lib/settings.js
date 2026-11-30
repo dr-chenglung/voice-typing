@@ -1,13 +1,10 @@
 // 設定欄位與合併邏輯（純函式）。
 
-/** Rust 端 `ConfigUpdate` 的 13 個欄位（commands.rs），save_config 要求全部都給。 */
+/**
+ * Rust 端 `ConfigUpdate` 的 7 個欄位（commands.rs），save_config 要求全部都給。
+ * API 連線欄位（stt_*／llm_*）不在這裡，改由連線清單的指令（list_profiles 等）修改。
+ */
 export const UPDATE_KEYS = [
-  "stt_api_key",
-  "stt_api_url",
-  "stt_model",
-  "llm_api_key",
-  "llm_api_url",
-  "llm_model",
   "enable_correction",
   "hotkey",
   "vocabulary",

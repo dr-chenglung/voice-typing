@@ -28,7 +28,8 @@ test("mergeUpdate 只覆蓋 partial 給的欄位，其餘取 current", () => {
   const out = mergeUpdate(base, { target_language: "Japanese" });
   assert.equal(out.target_language, "Japanese");
   assert.equal(out.vocabulary, "Tauri");
-  assert.equal(out.stt_api_key, "k1");
+  assert.equal(out.hotkey, "right_alt");
+  assert.equal("stt_api_key" in out, false);
 });
 
 test("mergeUpdate 丟掉不屬於 ConfigUpdate 的欄位", () => {
@@ -43,7 +44,10 @@ test("mergeUpdate 不修改傳入的 current", () => {
   assert.deepEqual(base, copy);
 });
 
-test("UPDATE_KEYS 恰為 13 個欄位", () => assert.equal(UPDATE_KEYS.length, 13));
+test("UPDATE_KEYS 恰為 7 個欄位，不含 API 連線欄位", () => {
+  assert.equal(UPDATE_KEYS.length, 7);
+  assert.ok(!UPDATE_KEYS.some((k) => k.startsWith("stt_") || k.startsWith("llm_")));
+});
 
 test("languageSelection 區分清單內與自訂語言", () => {
   assert.deepEqual(languageSelection("Japanese"), { select: "Japanese", custom: "" });

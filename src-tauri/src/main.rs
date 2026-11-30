@@ -62,6 +62,10 @@ fn main() {
             commands::open_config_folder,
             commands::get_style_prompts,
             commands::save_custom_prompt,
+            commands::list_profiles,
+            commands::save_profile,
+            commands::delete_profile,
+            commands::set_active_profile,
             status::get_status,
         ])
         .setup(move |app| {
