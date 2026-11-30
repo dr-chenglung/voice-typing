@@ -460,6 +460,21 @@ async fn chat_completion(
     Ok(content)
 }
 
+/// 測試連線（設定頁）：送一句固定短句，HTTP 成功且回應是合法 JSON 就算通過，內容不檢查。
+pub async fn test_chat(
+    client: &reqwest::Client,
+    api_key: &str,
+    api_url: &str,
+    model: &str,
+) -> Result<()> {
+    chat_completion(
+        client, api_key, api_url, model,
+        "這是連線測試，請只回覆 OK。", "OK", "測試", LLM_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
 /// 輕度校正。失敗時由呼叫端降級為輸出原始文字（見 controller）。
 ///
 /// `vocabulary` 非空時，system prompt 會附加個人詞彙表段落，引導修正音譯/誤辨的專有名詞；

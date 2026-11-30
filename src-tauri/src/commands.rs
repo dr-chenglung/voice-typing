@@ -187,6 +187,49 @@ pub fn set_active_profile(
     change_profiles(&app, &cfg, kind, |l| l.set_active(&id))
 }
 
+/// 測試連線的結果，只顯示在設定頁、不發系統通知。
+#[derive(Serialize)]
+pub struct TestResult {
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub message: String,
+}
+
+impl TestResult {
+    fn fail(elapsed_ms: u64, message: String) -> Self {
+        TestResult { ok: false, elapsed_ms, message }
+    }
+}
+
+/// 用表單上目前的值實際呼叫一次 API（不必先存檔）。STT 送 1 秒靜音、LLM 送一句短句；
+/// 只看請求是否成功，不看回傳內容（靜音可能回空字串或幻覺文字，都不代表失敗）。
+#[tauri::command]
+pub async fn test_profile(kind: Kind, profile: Profile) -> TestResult {
+    if let Some(msg) = crate::profiles::precheck(&profile) {
+        return TestResult::fail(0, msg);
+    }
+    let client = match transcribe::build_client() {
+        Ok(c) => c,
+        Err(e) => return TestResult::fail(0, e.to_string()),
+    };
+    let key = profile.api_key.trim();
+    let started = std::time::Instant::now();
+    let result = match kind {
+        Kind::Stt => match crate::audio::silent_wav(1000) {
+            Ok(wav) => transcribe::transcribe(&client, key, &profile.api_url, &profile.model, "", wav)
+                .await
+                .map(|_| ()),
+            Err(e) => Err(e),
+        },
+        Kind::Llm => transcribe::test_chat(&client, key, &profile.api_url, &profile.model).await,
+    };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match result {
+        Ok(()) => TestResult { ok: true, elapsed_ms, message: "連線成功".to_string() },
+        Err(e) => TestResult::fail(elapsed_ms, e.to_string()),
+    }
+}
+
 /// 選「自訂」時，自訂提示詞不可是空的（空白也算空），否則存檔會讓整理步驟送出空的 system prompt。
 pub fn validate_custom_prompt(use_custom: bool, custom_prompt: &str) -> Result<(), String> {
     if use_custom && custom_prompt.trim().is_empty() {
@@ -399,5 +442,14 @@ mod tests {
         assert_eq!(c.endpoint(Kind::Llm), llm);
         assert_eq!(c.hotkey, "right_ctrl");
         assert_eq!(c.target_language, "Japanese");
+    }
+
+    #[test]
+    fn test_profile_rejects_blank_key_without_request() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let r = rt.block_on(test_profile(Kind::Stt, prof("stt-1", "https://example.invalid", "  ", "m")));
+        assert!(!r.ok);
+        assert_eq!(r.message, "尚未填 API Key");
+        assert_eq!(r.elapsed_ms, 0);
     }
 }
