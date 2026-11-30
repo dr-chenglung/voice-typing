@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use tauri::{AppHandle, Emitter};
 
 use crate::audio::{self, Recorder};
@@ -192,7 +192,8 @@ fn process(
         &cfg.stt_model,
         &cfg.vocabulary,
         wav,
-    ))?;
+    ))
+    .map_err(|e| anyhow!(with_switch_hint(&e.to_string())))?;
     if raw.is_empty() {
         bail!("STT（Whisper）辨識結果為空：本次錄音可能沒有收到聲音、時間太短，或內容無法辨識，請確認麥克風音量後再試一次");
     }
@@ -245,7 +246,7 @@ fn process_direct(
             Ok(Output::direct(raw))
         }
         Err(e) => {
-            let msg = format!("校正失敗，已輸出原始辨識文字：{e}");
+            let msg = with_switch_hint(&format!("校正失敗，已輸出原始辨識文字：{e}"));
             eprintln!("[correct] {msg}");
             notify::show(app, "校正失敗", &msg);
             Ok(Output::direct(raw))
@@ -295,12 +296,20 @@ fn process_translate(
             Ok(Output::direct(raw))
         }
         Err(e) => {
-            let msg = format!("翻譯失敗，已輸出原始辨識文字：{e}");
+            let msg = with_switch_hint(&format!("翻譯失敗，已輸出原始辨識文字：{e}"));
             eprintln!("[translate] {msg}");
             notify::show(app, "翻譯失敗", &msg);
             Ok(Output::direct(raw))
         }
     }
+}
+
+/// 呼叫 API 失敗時附在通知後面的提示：多組連線的用意就是「這組出問題就換一組」。
+/// 只用在真正呼叫 API 失敗的地方，金鑰未設定、辨識結果為空等情況不加。
+const SWITCH_HINT: &str = "（可到設定切換其他連線）";
+
+fn with_switch_hint(msg: &str) -> String {
+    format!("{msg}{SWITCH_HINT}")
 }
 
 /// 托盤短暫顯示錯誤（停留約 1.2 秒）並發系統通知，兩者都給，避免使用者沒看到 tooltip 就錯過。
@@ -310,4 +319,17 @@ fn flash_error(app: &AppHandle, msg: &str) {
     notify::show(app, "語音免打字發生錯誤", msg);
     overlay::hide(app);
     std::thread::sleep(Duration::from_millis(1200));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_hint_is_appended() {
+        assert_eq!(
+            with_switch_hint("STT 失敗（429）"),
+            "STT 失敗（429）（可到設定切換其他連線）"
+        );
+    }
 }
