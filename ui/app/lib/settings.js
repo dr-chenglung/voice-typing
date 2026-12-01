@@ -53,12 +53,12 @@ export function resolveTargetLanguage(select, custom) {
 
 /**
  * AI 整理風格的四個選項，全部由既有欄位推導，不另存「目前風格」：
- * - enable_correction：是否交給語言模型整理（關閉＝不使用 AI 整理）
+ * - enable_correction：是否交給語言模型整理（關閉＝不使用 AI 潤飾）
  * - enable_formatting：積極型（翻譯模式的智慧排版也跟著它，所以只有積極型為 true）
  * - use_custom_prompt：自訂型（提示詞文字另存於 custom_prompt.txt）
  */
 export const STYLE_CHOICES = [
-  { id: "none", name: "不使用 AI 整理", description: "直接輸出辨識原文，不交給語言模型。" },
+  { id: "none", name: "不使用 AI 潤飾", description: "直接輸出辨識原文，不交給語言模型。" },
   { id: "basic", name: "基本型", description: "輕度校正：去贅詞、補標點、修正錯字，不分段、不條列。" },
   { id: "active", name: "積極型", description: "基本型加上智慧排版：長內容會分段、條列，允許輕度濃縮。" },
   { id: "custom", name: "自訂", description: "使用你自己寫的提示詞。" },
@@ -78,6 +78,37 @@ export function configPatchForStyle(choice) {
     enable_formatting: choice === "active",
     use_custom_prompt: choice === "custom",
   };
+}
+
+/**
+ * 「AI 潤飾模式」頁的五個選項：四種整理風格加上翻譯。
+ * 翻譯由 translate_mode_active 決定；選翻譯時不動三個整理欄位，
+ * 只有翻譯時的智慧排版看 enable_formatting（頁面上另外提供切換）。
+ */
+export const MODE_CHOICES = [
+  ...STYLE_CHOICES,
+  { id: "translate", name: "翻譯", description: "辨識後直接翻譯成目標語言，同時做輕度清理。" },
+];
+
+/** 由設定推導目前的模式：翻譯開著就是翻譯，否則看整理風格。 */
+export function modeFromConfig(cfg) {
+  return cfg.translate_mode_active ? "translate" : styleChoiceFromConfig(cfg);
+}
+
+/** 選某個模式時要寫入的欄位；選整理風格會一併關閉翻譯。 */
+export function configPatchForMode(choice) {
+  if (choice === "translate") return { translate_mode_active: true };
+  return { ...configPatchForStyle(choice), translate_mode_active: false };
+}
+
+/** 主頁顯示用的模式名稱；翻譯附上目標語言，有開智慧排版再標註「積極型」。 */
+export function modeLabel(cfg) {
+  if (cfg.translate_mode_active) {
+    const base = `翻譯 → ${cfg.target_language}`;
+    return cfg.enable_formatting ? `${base}（積極型）` : base;
+  }
+  const id = styleChoiceFromConfig(cfg);
+  return STYLE_CHOICES.find((c) => c.id === id).name;
 }
 
 /** 服務網址的主機名稱（含連接埠），給主頁顯示用；網址不合法就回空字串。 */
@@ -100,7 +131,7 @@ export function setupWarnings(cfg) {
   }
   const llmInUse = cfg.enable_correction || cfg.translate_mode_active;
   if (llmInUse && !String(cfg.llm_api_key ?? "").trim()) {
-    warnings.push({ message: "AI 整理 API 還沒有填金鑰", goTo: "llm" });
+    warnings.push({ message: "語言模型 API 還沒有填金鑰", goTo: "llm" });
   }
   return warnings;
 }
@@ -117,7 +148,7 @@ export function planCustomSelection(customText, savedCustom) {
   return { error: null, saveFirst: customText !== savedCustom };
 }
 
-const HOTKEY_LABELS = { right_alt: "右 Alt", right_ctrl: "右 Ctrl" };
+const HOTKEY_LABELS = { right_alt: "右 Alt", right_ctrl: "右 Ctrl", right_shift: "右 Shift" };
 
 /** 熱鍵設定值換成給人看的名稱；不認得的值原樣顯示。 */
 export function hotkeyLabel(id) {

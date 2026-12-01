@@ -334,6 +334,11 @@ fn build_translate_system_prompt(target_language: &str, vocabulary: &str, format
 
 /// 把使用者的個人詞彙表整理成單行、逗號分隔的字串，供 Whisper `prompt` 參數使用。
 /// 不加任何自然語言引導句（避免語言偏壓），僅送純術語清單。
+/// 詞彙表整理後是否還有內容（只有逗號、空白時等於沒有詞彙，不會送 `prompt`）。
+pub fn has_stt_vocabulary(vocabulary: &str) -> bool {
+    !normalize_vocabulary_for_prompt(vocabulary).is_empty()
+}
+
 fn normalize_vocabulary_for_prompt(vocabulary: &str) -> String {
     vocabulary
         .split(|c: char| c == ',' || c == '，' || c == '\n')

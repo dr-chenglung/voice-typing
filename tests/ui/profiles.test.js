@@ -8,6 +8,8 @@ import {
   formatTestResult,
   activeName,
   isFormDirty,
+  VOCAB_MODES,
+  withDefaults,
   resultFor,
 } from "../../ui/app/lib/profiles.js";
 
@@ -39,8 +41,8 @@ test("every template has name, url and model", () => {
   }
 });
 
-test("blankProfile has the five fields, all empty", () => {
-  assert.deepEqual(blankProfile(), { id: "", name: "", api_url: "", api_key: "", model: "" });
+test("blankProfile：五個欄位空白，送個人詞彙預設為自動", () => {
+  assert.deepEqual(blankProfile(), { id: "", name: "", api_url: "", api_key: "", model: "", vocab_mode: "auto" });
 });
 
 test("formatTestResult", () => {
@@ -77,4 +79,25 @@ test("resultFor shows a result only for the exact values that were tested", () =
   // 測過之後又改了模型：結果不再代表目前的內容
   assert.equal(resultFor(entry, { ...tested, model: "m2" }), null);
   assert.equal(resultFor(undefined, tested), null);
+});
+
+test("VOCAB_MODES：自動、完整送、不送", () => {
+  assert.deepEqual(VOCAB_MODES.map((m) => m.id), ["auto", "always", "never"]);
+  assert.equal(VOCAB_MODES[0].label, "自動（建議）");
+});
+
+test("withDefaults：Rust 省略的 vocab_mode 補成 auto，有值的保留", () => {
+  const fromRust = { id: "stt-1", name: "a", api_url: "u", api_key: "k", model: "m" };
+  assert.equal(withDefaults(fromRust).vocab_mode, "auto");
+  assert.equal(withDefaults({ ...fromRust, vocab_mode: "never" }).vocab_mode, "never");
+});
+
+test("isFormDirty：改了送個人詞彙的選項也算修改", () => {
+  const saved = withDefaults({ id: "stt-1", name: "a", api_url: "u", api_key: "k", model: "m" });
+  assert.equal(isFormDirty({ ...saved }, saved), false);
+  assert.equal(isFormDirty({ ...saved, vocab_mode: "never" }, saved), true);
+});
+
+test("fromTemplate：範本預設為自動", () => {
+  assert.equal(fromTemplate("stt", "groq", []).vocab_mode, "auto");
 });

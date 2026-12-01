@@ -43,14 +43,14 @@ test("go() 到目前所在的頁面時不重複切換，也不詢問", async () 
 
 test("PAGES 的 id 順序固定", () => {
   assert.deepEqual(PAGES.map((p) => p.id),
-    ["home", "stt", "llm", "style", "translate", "vocabulary", "history", "general", "about"]);
+    ["home", "general", "stt", "llm", "style", "vocabulary", "history", "about"]);
 });
 
-test("general 與 about 屬於 footer 群組，其餘沒有群組", () => {
-  assert.deepEqual(PAGES.filter((p) => p.group === "footer").map((p) => p.id), ["general", "about"]);
+test("只有 about 屬於 footer 群組，一般設定與主頁同在上方", () => {
+  assert.deepEqual(PAGES.filter((p) => p.group === "footer").map((p) => p.id), ["about"]);
 });
 
 test("PAGES 的顯示名稱", () => {
   assert.deepEqual(PAGES.map((p) => p.label),
-    ["主頁", "語音辨識 API", "AI 整理 API", "AI 整理風格", "翻譯模式", "個人詞彙", "歷史紀錄", "一般設定", "關於"]);
+    ["主頁", "一般設定", "語音辨識 API", "語言模型 API", "AI 潤飾模式", "個人詞彙", "歷史紀錄", "關於"]);
 });

@@ -1,14 +1,18 @@
 //! 系統托盤與三狀態回饋（規格第 3.3、6 節）。
-//! 圖示用程式生成的麥克風造型（SS=4 超取樣反鋸齒），免外部圖檔；
-//! 造型固定為「品牌藍圓角方塊底 + 白色麥克風剪影」，四種狀態外觀一致，
-//! 狀態差異改由 tooltip 文字表達（見 `set_state`/`set_error`）。
+//! 圖示用程式圖示檔 `icons/32x32.png`（與安裝檔、視窗圖示同一套），四種狀態外觀一致，
+//! 狀態差異由 tooltip 文字表達（見 `set_state`/`set_error`）。
 
 use tauri::image::Image;
-use tauri::menu::MenuBuilder;
+use std::sync::{Arc, Mutex};
+
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
 
+use crate::config::Config;
+use crate::notify;
 use crate::state::AppState;
+use crate::status::CurrentStatus;
 
 /// 主視窗（側邊欄多頁面）的視窗標籤；主視窗開啟與事件推送都用這個名稱。
 pub const MAIN_WINDOW: &str = "app";
@@ -16,28 +20,40 @@ pub const MAIN_WINDOW: &str = "app";
 const QUIT_ID: &str = "quit";
 const OPEN_ID: &str = "open";
 const HISTORY_ID: &str = "history";
+const TRANSLATE_ID: &str = "translate";
 
 /// 主視窗的頁面 id，順序必須與前端 `ui/app/lib/router.js` 的 `PAGES` 相同（有測試釘住）。
 /// 只有在這份清單裡的 id 才會被注入前端，避免把任意字串寫進 `initialization_script`。
-const PAGE_IDS: [&str; 9] = [
+const PAGE_IDS: [&str; 8] = [
     "home",
+    "general",
     "stt",
     "llm",
     "style",
-    "translate",
     "vocabulary",
     "history",
-    "general",
     "about",
 ];
 
-struct TrayHandle(TrayIcon<Wry>);
+struct TrayHandle {
+    icon: TrayIcon<Wry>,
+    /// 選單的「翻譯模式」勾選項目，設定改變時要同步勾選狀態。
+    translate_item: CheckMenuItem<Wry>,
+}
 
-/// 建立托盤（預設 Idle 灰圖），存進 Tauri managed state 供 set_state/set_error 取用。
-pub fn build(app: &AppHandle) -> tauri::Result<()> {
+/// 建立托盤，存進 Tauri managed state 供 set_state/set_error 取用。
+/// `translate_mode_active` 是啟動時的翻譯模式，決定「翻譯模式」一開始有沒有打勾。
+pub fn build(app: &AppHandle, translate_mode_active: bool) -> tauri::Result<()> {
+    // 翻譯是最常切換的設定，放在托盤選單上，不必打開主視窗（2026-12-01 使用者要求）。
+    let translate_item = CheckMenuItemBuilder::with_id(TRANSLATE_ID, "翻譯模式")
+        .checked(translate_mode_active)
+        .build(app)?;
     let menu = MenuBuilder::new(app)
         .text(OPEN_ID, "開啟 VoiceTyping")
         .text(HISTORY_ID, "歷史紀錄")
+        .separator()
+        .item(&translate_item)
+        .separator()
         .text(QUIT_ID, "結束")
         .build()?;
 
@@ -52,12 +68,56 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 open_main_window(app, None);
             } else if event.id() == HISTORY_ID {
                 open_main_window(app, Some("history"));
+            } else if event.id() == TRANSLATE_ID {
+                toggle_translate(app);
             }
         })
         .build(app)?;
 
-    app.manage(TrayHandle(tray));
+    app.manage(TrayHandle { icon: tray, translate_item });
     Ok(())
+}
+
+/// 托盤選單切換翻譯模式：改設定、存檔、同步托盤，並通知主視窗重新整理。
+/// 與設定頁選「翻譯」相同：只動 `translate_mode_active`，關掉後回到原本的整理風格。
+/// 選單事件在主執行緒執行；先改完設定、放掉鎖，才呼叫托盤 API（鎖的順序規則見 CLAUDE.md）。
+fn toggle_translate(app: &AppHandle) {
+    let Some(cfg) = app.try_state::<Arc<Mutex<Config>>>() else {
+        return;
+    };
+    let snapshot = {
+        let mut c = cfg.lock().unwrap();
+        c.translate_mode_active = !c.translate_mode_active;
+        c.clone()
+    };
+    let snapshot = match snapshot.save(app) {
+        Ok(()) => snapshot,
+        Err(e) => {
+            // 存檔失敗就還原，讓記憶體與設定檔一致，並讓使用者知道沒有切換成功。
+            let reverted = {
+                let mut c = cfg.lock().unwrap();
+                c.translate_mode_active = !c.translate_mode_active;
+                c.clone()
+            };
+            notify::show(app, "切換翻譯模式失敗", &format!("設定檔存檔失敗：{e}"));
+            reverted
+        }
+    };
+    refresh_mode(app, snapshot.translate_mode_active, &snapshot.mode_label());
+    let _ = app.emit_to(MAIN_WINDOW, "config-changed", ());
+}
+
+/// 設定改變後同步托盤：勾選狀態一律更新；提示文字只在閒置時更新，
+/// 錄音中／處理中的提示由 controller 負責，回到閒置時會再更新一次。
+pub fn refresh_mode(app: &AppHandle, translate_mode_active: bool, mode_label: &str) {
+    let idle = app
+        .try_state::<CurrentStatus>()
+        .is_none_or(|s| s.get() == AppState::Idle);
+    if idle {
+        set_idle_tooltip(app, translate_mode_active, mode_label);
+    } else if let Some(tray) = app.try_state::<TrayHandle>() {
+        let _ = tray.translate_item.set_checked(translate_mode_active);
+    }
 }
 
 /// 回傳要注入前端的腳本，讓主視窗一開啟就停在指定頁面。
@@ -103,18 +163,15 @@ pub fn open_main_window(app: &AppHandle, page: Option<&str>) {
     }
 }
 
-/// 更新閒置狀態的 tooltip，附加目前的翻譯模式；由呼叫端（main.rs 啟動時、
-/// controller.rs 狀態機回到 Idle 時）保證只在真的處於 Idle 時呼叫。
-pub fn set_idle_tooltip(app: &AppHandle, translate_mode_active: bool, target_language: &str) {
-    let mode_suffix = if translate_mode_active {
-        format!("｜翻譯模式 → {target_language}")
-    } else {
-        "｜轉錄模式".to_string()
-    };
-    let tip = format!("語音免打字（閒置{mode_suffix}）");
+/// 更新閒置狀態的 tooltip，附加目前的 AI 潤飾模式（`Config::mode_label`，與設定頁用語相同），
+/// 並同步選單「翻譯模式」的勾選。由呼叫端（main.rs 啟動時、controller.rs 回到 Idle 時、
+/// `refresh_mode`）保證只在真的處於 Idle 時呼叫。
+pub fn set_idle_tooltip(app: &AppHandle, translate_mode_active: bool, mode_label: &str) {
+    let tip = format!("語音免打字（閒置｜{mode_label}）");
     if let Some(tray) = app.try_state::<TrayHandle>() {
-        let _ = tray.0.set_icon(Some(mic_icon()));
-        let _ = tray.0.set_tooltip(Some(tip));
+        let _ = tray.icon.set_icon(Some(mic_icon()));
+        let _ = tray.icon.set_tooltip(Some(tip));
+        let _ = tray.translate_item.set_checked(translate_mode_active);
     }
 }
 
@@ -126,139 +183,27 @@ pub fn set_state(app: &AppHandle, state: AppState) {
         AppState::Processing => "⏳ 處理中…",
     };
     if let Some(tray) = app.try_state::<TrayHandle>() {
-        let _ = tray.0.set_icon(Some(mic_icon()));
-        let _ = tray.0.set_tooltip(Some(tip));
+        let _ = tray.icon.set_icon(Some(mic_icon()));
+        let _ = tray.icon.set_tooltip(Some(tip));
     }
 }
 
 /// 短暫顯示錯誤狀態（圖示不變，僅 tooltip 顯示訊息）。
 pub fn set_error(app: &AppHandle, msg: &str) {
     if let Some(tray) = app.try_state::<TrayHandle>() {
-        let _ = tray.0.set_icon(Some(mic_icon()));
-        let _ = tray.0.set_tooltip(Some(format!("⚠ {msg}")));
+        let _ = tray.icon.set_icon(Some(mic_icon()));
+        let _ = tray.icon.set_tooltip(Some(format!("⚠ {msg}")));
     }
 }
 
-/// 麥克風剪影固定白色，背景固定品牌藍圓角方塊：彩色方塊與工作列的黑/白/灰階背景
-/// 天生有色相差異，不論淺色或深色工作列主題都能維持對比，不會被同色系背景吃掉。
-const MIC_FG_RGB: (u8, u8, u8) = (255, 255, 255);
-const BG_RGB: (u8, u8, u8) = (59, 130, 246);
+/// 托盤圖示直接用程式圖示檔 `icons/32x32.png`（2026-12-01 使用者要求：原本托盤圖示是
+/// 程式畫的藍色方塊，換了程式圖示檔後托盤沒有跟著變）。編譯時嵌進執行檔，執行時不讀磁碟；
+/// 以後換圖示只要重新產生 `icons/` 底下的檔案。四種狀態外觀一致，狀態差異由 tooltip 文字表達。
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 
-/// 產生 32x32 圖示：品牌藍圓角方塊底 + 白色麥克風剪影疊在上面，方塊外完全透明。
-/// 設計座標系固定在 32x32（與最終輸出尺寸一致），用 SS=4 超取樣後平均降採樣做反鋸齒，
-/// 剪影與底塊分別取覆蓋率再用 over 合成，讓兩者交界也有反鋸齒。
 fn mic_icon() -> Image<'static> {
-    const SIZE: u32 = 32;
-    const SS: u32 = 4;
-    const HI: u32 = SIZE * SS;
-
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    for oy in 0..SIZE {
-        for ox in 0..SIZE {
-            let mut mic_cov = 0u32;
-            let mut bg_cov = 0u32;
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let x = (ox * SS + sx) as f32 + 0.5;
-                    let y = (oy * SS + sy) as f32 + 0.5;
-                    if mic_shape_covers(x, y, HI as f32) {
-                        mic_cov += 1;
-                    }
-                    if bg_rounded_square_covers(x, y, HI as f32) {
-                        bg_cov += 1;
-                    }
-                }
-            }
-            let total = (SS * SS) as f32;
-            let mic_a = mic_cov as f32 / total;
-            let bg_a = bg_cov as f32 / total;
-            // over 合成：黑色剪影疊在白色底塊上，底塊疊在透明背景上。
-            let out_a = mic_a + bg_a * (1.0 - mic_a);
-            let (out_r, out_g, out_b) = if out_a > 0.0 {
-                let mix = |fg: u8, bg: u8| -> u8 {
-                    let v = (fg as f32 * mic_a + bg as f32 * bg_a * (1.0 - mic_a)) / out_a;
-                    (v + 0.5) as u8
-                };
-                (
-                    mix(MIC_FG_RGB.0, BG_RGB.0),
-                    mix(MIC_FG_RGB.1, BG_RGB.1),
-                    mix(MIC_FG_RGB.2, BG_RGB.2),
-                )
-            } else {
-                (0, 0, 0)
-            };
-            let idx = ((oy * SIZE + ox) * 4) as usize;
-            rgba[idx] = out_r;
-            rgba[idx + 1] = out_g;
-            rgba[idx + 2] = out_b;
-            rgba[idx + 3] = (out_a * 255.0 + 0.5) as u8;
-        }
-    }
-    Image::new_owned(rgba, SIZE, SIZE)
-}
-
-/// 背景圓角方塊範圍：置中方塊，四邊留一點邊距（工作列縮放時不貼邊），角落做圓角。
-/// 邊距比先前版本略縮小，讓方塊整體再放大一點。
-fn bg_rounded_square_covers(x: f32, y: f32, canvas: f32) -> bool {
-    let s = canvas / 32.0;
-    let margin = 1.0 * s;
-    let corner_r = 7.0 * s;
-    let half = 16.0 * s - margin;
-    let cx = canvas / 2.0;
-    let dx = (x - cx).abs();
-    let dy = (y - cx).abs();
-    if dx > half || dy > half {
-        return false;
-    }
-    let inner = half - corner_r;
-    if dx <= inner || dy <= inner {
-        true
-    } else {
-        let ex = dx - inner;
-        let ey = dy - inner;
-        ex * ex + ey * ey <= corner_r * corner_r
-    }
-}
-
-/// 標準麥克風剪影（與 overlay 的 mic-fill SVG 同造型）：圓角機身 + U 形支架 + 直柱 + 底座。
-/// 設計基準座標系為 32x32，`canvas` 是實際取樣畫布邊長（含超取樣倍數），
-/// 用比例縮放讓形狀不受取樣解析度影響。
-fn mic_shape_covers(x: f32, y: f32, canvas: f32) -> bool {
-    let s = canvas / 32.0;
-    let cx = canvas / 2.0;
-
-    // 機身（膠囊）：中軸 (cx, 6s)~(cx, 14s)，半徑 4.5s。
-    let body_r = 4.5 * s;
-    let body_top = 6.0 * s;
-    let body_bot = 14.0 * s;
-    let in_body = if y < body_top {
-        dist(x, y, cx, body_top) <= body_r
-    } else if y > body_bot {
-        dist(x, y, cx, body_bot) <= body_r
-    } else {
-        (x - cx).abs() <= body_r
-    };
-
-    // 支架（U 形托）：以機身底部圓心 (cx, 14s) 為圓心的厚弧，只取下半圈，像話筒的腳架。
-    let arc_center = body_bot;
-    let arc_outer = 9.0 * s;
-    let arc_thick = 1.7 * s;
-    let d = dist(x, y, cx, arc_center);
-    let in_bracket = y >= arc_center && d <= arc_outer && d >= arc_outer - arc_thick;
-
-    // 直柱：U 形托底部往下到底座的細柱。
-    let stem_top = arc_center + arc_outer - arc_thick;
-    let stem_bot = 28.0 * s;
-    let in_stem = (x - cx).abs() <= 0.9 * s && y >= stem_top && y <= stem_bot;
-
-    // 底座：水平短橫。
-    let in_base = (x - cx).abs() <= 4.5 * s && y >= stem_bot && y <= stem_bot + 1.6 * s;
-
-    in_body || in_bracket || in_stem || in_base
-}
-
-fn dist(x: f32, y: f32, cx: f32, cy: f32) -> f32 {
-    ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt()
+    // 嵌入的檔案在編譯時就固定，解碼失敗代表圖示檔本身壞掉，測試 `tray_icon_decodes` 會先抓到。
+    Image::from_bytes(TRAY_ICON_PNG).expect("icons/32x32.png 無法解碼")
 }
 
 #[cfg(test)]
@@ -280,10 +225,16 @@ mod tests {
     }
 
     #[test]
+    fn tray_icon_decodes() {
+        let icon = mic_icon();
+        assert_eq!((icon.width(), icon.height()), (32, 32));
+    }
+
+    #[test]
     fn page_ids_match_frontend_order() {
         assert_eq!(
             PAGE_IDS,
-            ["home", "stt", "llm", "style", "translate", "vocabulary", "history", "general", "about"]
+            ["home", "general", "stt", "llm", "style", "vocabulary", "history", "about"]
         );
     }
 }

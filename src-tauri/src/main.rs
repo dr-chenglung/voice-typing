@@ -24,6 +24,7 @@ mod status;
 mod transcribe;
 mod tray;
 mod typer;
+mod vocab;
 
 use std::sync::{Arc, Mutex};
 
@@ -49,7 +50,7 @@ fn main() {
     // 麥克風即時音量計（24 段波形＋警告），由音訊執行緒餵入、overlay 視窗讀取；只存在記憶體。
     let meter = Arc::new(audio::Meter::new());
     // 熱鍵執行緒 → controller 執行緒 的 toggle 訊號。
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (tx, rx) = std::sync::mpsc::channel::<hotkey::HotkeyEvent>();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -67,6 +68,7 @@ fn main() {
             commands::delete_profile,
             commands::set_active_profile,
             commands::test_profile,
+            commands::vocab_fallbacks,
             status::get_status,
         ])
         .setup(move |app| {
@@ -91,33 +93,23 @@ fn main() {
             });
 
             println!("================ 語音免打字工具 ================");
-            println!("熱鍵: {}（toggle：按一下開始錄音、再按一下停止）", cfg.hotkey);
-            println!(
-                "翻譯模式: {}",
-                if cfg.translate_mode_active {
-                    format!("開啟 → {}", cfg.target_language)
-                } else {
-                    "關閉".to_string()
-                }
-            );
-            println!(
-                "STT: {} | 校正: {}（{}）",
-                cfg.stt_model,
-                cfg.llm_model,
-                if cfg.enable_correction { "開啟" } else { "關閉" }
-            );
+            println!("熱鍵: {}（按一下開始、再按一下停止；或按住說話、放開停止）", cfg.hotkey);
+            // 用語與設定頁一致：語音辨識（ASR，模型不一定是 Whisper）／語言模型／AI 潤飾模式。
+            println!("語音辨識（ASR）: {} | 語言模型: {}", cfg.stt_model, cfg.llm_model);
+            println!("AI 潤飾模式: {}", cfg.mode_label());
             println!("常駐系統托盤；於托盤選單按「開啟 VoiceTyping」可調整設定、按「結束」可離開。");
             println!("===============================================");
 
             let initial_translate_mode = cfg.translate_mode_active;
-            let initial_target_language = cfg.target_language.clone();
+            let initial_mode_label = cfg.mode_label();
             let cfg_shared = Arc::new(Mutex::new(cfg));
             app.manage(cfg_shared.clone());
             app.manage(status::CurrentStatus::new());
+            app.manage(vocab::VocabFallback::default());
 
             // 托盤與疊加視窗必須在主執行緒建立（setup hook 保證在主執行緒執行）。
-            tray::build(&handle)?;
-            tray::set_idle_tooltip(&handle, initial_translate_mode, &initial_target_language);
+            tray::build(&handle, initial_translate_mode)?;
+            tray::set_idle_tooltip(&handle, initial_translate_mode, &initial_mode_label);
             overlay::create_window(&handle, meter.clone())?;
 
             // 熱鍵監聽執行緒。

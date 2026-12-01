@@ -15,9 +15,13 @@ body {
 
 /* 模式主色：一般模式青綠、翻譯模式藍紫。一般模式原本是活力橙，但它跟警告的琥珀色太接近，
    警告一出現就不顯眼；改成青綠後，琥珀（聲音太小）與紅色（收不到聲音）才一眼分得出來。
-   要換色只需改下面這一行。 */
+   要換色只需改下面這兩行（--accent 是兩側與圖示的顏色，--accent-mid 是波形中間最亮的顏色）。
+   2026-12-01 使用者要求調亮：原本條是半透明的單色青綠；改成兩側青綠、中間亮黃（使用者選定）。
+   已知取捨：中間的黃色跟「聲音太小」警告的琥珀色相近，警告出現時會比較不顯眼。
+   （同日先試過「兩側亮青綠、中間淡黃綠＋微光」，使用者覺得效果不明顯。） */
 body {
   --accent: rgb(45, 212, 191);
+  --accent-mid: rgb(253, 224, 71);
   --text: #e9e9ef;
   --text-dim: #b4b6c2;
   --surface: rgba(18, 20, 28, 0.86);
@@ -25,7 +29,8 @@ body {
 }
 
 body.translate {
-  --accent: rgb(139, 140, 255);
+  --accent: rgb(165, 166, 255);
+  --accent-mid: rgb(226, 226, 255);
 }
 
 /* 視窗固定大小：膠囊貼齊底部置中，警告泡往上長（見 overlay.rs 的 WIN_W／WIN_H）。 */
@@ -84,16 +89,17 @@ body.translate {
   height: 30px;
 }
 
-/* 條高固定 28px，用 transform: scaleY() 改變高度——只觸發合成、不觸發版面重排。 */
+/* 條高固定 28px，用 transform: scaleY() 改變高度——只觸發合成、不觸發版面重排。
+   顏色依位置漸層：overlay.js 建立時給每根條 --mid（中間 1、兩端 0），越靠中間越接近 --accent-mid。 */
 #bars span {
+  --bar-color: color-mix(in srgb, var(--accent-mid) calc(var(--mid, 0) * 100%), var(--accent));
   display: block;
   width: 2.5px;
   height: 28px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--bar-color);
   transform: scaleY(0.107);
   transform-origin: center;
-  opacity: 0.7;
 }
 
 #timer {

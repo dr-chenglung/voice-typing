@@ -3,13 +3,12 @@
 
 export const PAGES = [
   { id: "home", label: "主頁" },
+  { id: "general", label: "一般設定" },
   { id: "stt", label: "語音辨識 API" },
-  { id: "llm", label: "AI 整理 API" },
-  { id: "style", label: "AI 整理風格" },
-  { id: "translate", label: "翻譯模式" },
+  { id: "llm", label: "語言模型 API" },
+  { id: "style", label: "AI 潤飾模式" },
   { id: "vocabulary", label: "個人詞彙" },
   { id: "history", label: "歷史紀錄" },
-  { id: "general", label: "一般設定", group: "footer" },
   { id: "about", label: "關於", group: "footer" },
 ];
 
@@ -24,7 +23,7 @@ export function parsePage(hash, stored) {
 }
 
 /**
- * 所有切頁都經過 go()：側邊欄點擊、托盤選單、主頁的「更換」連結都一樣，
+ * 所有切頁都經過 go()：側邊欄點擊、托盤選單、主頁的「前往設定」連結都一樣，
  * 所以「有未存修改時要先確認」只需要在這裡做一次。
  * 一開始還沒有任何頁面（current 為空字串），第一次 go() 一定會呼叫 show()。
  */

@@ -130,23 +130,6 @@ pub fn analyze_levels(samples: &[f32], sample_rate: u32) -> LevelProfile {
     profile_from_windows(skip_start(&window_rms(samples, sample_rate)).to_vec())
 }
 
-/// 把大聲區段排成 log 用的文字，例如「1.5–1.8s, 5.4–5.5s」；沒有就寫「（無）」，太多只列前 10 段。
-fn format_segments(segments: &[(f32, f32)]) -> String {
-    if segments.is_empty() {
-        return "（無）".to_string();
-    }
-    let mut text = segments
-        .iter()
-        .take(10)
-        .map(|(a, b)| format!("{a:.1}–{b:.1}s"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if segments.len() > 10 {
-        text.push_str(&format!(" …共 {} 段", segments.len()));
-    }
-    text
-}
-
 /// 逐視窗標記「明顯大聲」：高於底噪（第 20 百分位數）的 `SPEECH_OVER_FLOOR_RATIO` 倍，
 /// 且不低於絕對安全下限。跟 `profile_from_windows` 用同一個底噪與倍數，只是不再只數總數。
 fn loud_flags(analyzed: &[f32]) -> Vec<bool> {
@@ -156,30 +139,6 @@ fn loud_flags(analyzed: &[f32]) -> Vec<bool> {
         .iter()
         .map(|&w| w > cutoff && w >= MIN_SPEECH_PEAK_RMS)
         .collect()
-}
-
-/// 明顯大聲的區段（錄音的第幾秒到第幾秒），供停止錄音時印 log、日後調參對照用。
-/// 已略過開頭 `START_SKIP_MS`，所以那段不會出現在結果裡。
-pub fn loud_segments(windows: &[f32]) -> Vec<(f32, f32)> {
-    let analyzed = skip_start(windows);
-    let offset = windows.len() - analyzed.len();
-    let to_secs = |idx: usize| (offset + idx) as f32 * SILENCE_WINDOW_MS as f32 / 1000.0;
-    let mut segments = Vec::new();
-    let mut start: Option<usize> = None;
-    for (i, loud) in loud_flags(analyzed).into_iter().enumerate() {
-        match (loud, start) {
-            (true, None) => start = Some(i),
-            (false, Some(st)) => {
-                segments.push((to_secs(st), to_secs(i)));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(st) = start {
-        segments.push((to_secs(st), to_secs(analyzed.len())));
-    }
-    segments
 }
 
 /// 「2 秒」折合的視窗數：錄音滿這麼久才開始判斷警告，「收不到聲音」也只看最近這麼多視窗。
@@ -464,20 +423,8 @@ impl Recorder {
         if samples.is_empty() {
             bail!("沒有錄到任何音訊");
         }
-        // 實測值一律印出（不論判定結果），供日後調整判定參數時對照真實錄音。
+        // 調參用的音量輪廓（峰值／底噪／比值、明顯大聲的區段）已不再印出（2026-12-01 使用者要求）。
         let levels = analyze_levels(&samples, sample_rate);
-        println!(
-            "[audio] 音量輪廓：峰值 RMS {:.5}／底噪 {:.5}／比值 {:.1} 倍（需 > {SPEECH_OVER_FLOOR_RATIO}）／超標視窗 {} 個 ≈ {} ms（需 ≥ {MIN_SPEECH_WINDOWS} 個）",
-            levels.peak,
-            levels.floor,
-            levels.ratio(),
-            levels.loud_windows,
-            levels.loud_windows * SILENCE_WINDOW_MS
-        );
-        println!(
-            "[audio] 明顯大聲的區段（已略過開頭 {START_SKIP_MS}ms）：{}",
-            format_segments(&loud_segments(&window_rms(&samples, sample_rate)))
-        );
         if levels.is_silent() {
             println!("[audio] 音量起伏與底噪無異，判定為未說話，跳過辨識");
             return Ok(None);
@@ -895,16 +842,5 @@ mod tests {
         s.extend(steady_noise(secs(5.0), 0.002));
         assert_eq!(warn(&s), LiveWarning::Low);
         assert!(silent(&s), "停止時也不該把開頭的提示音當成說話");
-    }
-
-    #[test]
-    fn loud_segments_reports_where_the_loud_parts_are_in_seconds() {
-        let mut s = steady_noise(secs(3.0), 0.001);
-        for x in &mut s[secs(1.5)..secs(1.8)] {
-            *x *= 50.0;
-        }
-        let segs = loud_segments(&window_rms(&s, RATE));
-        assert_eq!(segs.len(), 1, "{segs:?}");
-        assert!((segs[0].0 - 1.5).abs() < 0.05 && (segs[0].1 - 1.8).abs() < 0.05, "{segs:?}");
     }
 }

@@ -42,6 +42,26 @@ impl Endpoint {
     }
 }
 
+/// 個人詞彙要不要送給這組語音辨識連線（只有 STT 連線用得到，AI 模型連線一律是預設值）。
+/// 設計見 `docs/superpowers/specs/2026-12-01-stt-vocabulary-mode-design.md`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VocabMode {
+    /// 送完整詞彙；結果異常就不帶詞彙重送，並在本次執行期間記住（見 `vocab.rs`）。
+    #[default]
+    Auto,
+    /// 永遠送完整詞彙，不檢查結果。
+    Always,
+    /// 不送給語音辨識（詞彙仍會用在 AI 潤飾與翻譯）。
+    Never,
+}
+
+impl VocabMode {
+    pub fn is_auto(&self) -> bool {
+        *self == VocabMode::Auto
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     /// 由程式配發（`stt-N`／`llm-N`），建立後不再改變；改名只改 `name`。
@@ -50,6 +70,10 @@ pub struct Profile {
     pub api_url: String,
     pub api_key: String,
     pub model: String,
+    /// 預設值（自動）不寫進檔案：AI 模型連線與沒改過的連線，檔案內容與舊版相同；
+    /// 舊檔沒有這個欄位時讀成自動。不屬於 `Endpoint`，不參與啟動對帳。
+    #[serde(default, skip_serializing_if = "VocabMode::is_auto")]
+    pub vocab_mode: VocabMode,
 }
 
 impl Profile {
@@ -106,6 +130,7 @@ impl ProfileList {
             api_url: String::new(),
             api_key: String::new(),
             model: String::new(),
+            vocab_mode: VocabMode::Auto,
         };
         p.set_endpoint(flat);
         ProfileList { active: id, profiles: vec![p] }
@@ -289,6 +314,26 @@ mod tests {
             api_url: url.into(),
             api_key: key.into(),
             model: model.into(),
+            vocab_mode: VocabMode::Auto,
+        }
+    }
+
+    #[test]
+    fn vocab_mode_auto_is_not_written_and_missing_reads_as_auto() {
+        let p = prof("stt-1", "a", "u", "k", "m");
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("vocab_mode"), "{json}");
+        let old = r#"{"id":"stt-1","name":"a","api_url":"u","api_key":"k","model":"m"}"#;
+        assert_eq!(serde_json::from_str::<Profile>(old).unwrap().vocab_mode, VocabMode::Auto);
+    }
+
+    #[test]
+    fn vocab_mode_always_and_never_round_trip() {
+        for (mode, text) in [(VocabMode::Always, "always"), (VocabMode::Never, "never")] {
+            let p = Profile { vocab_mode: mode, ..prof("stt-1", "a", "u", "k", "m") };
+            let json = serde_json::to_string(&p).unwrap();
+            assert!(json.contains(&format!(r#""vocab_mode":"{text}""#)), "{json}");
+            assert_eq!(serde_json::from_str::<Profile>(&json).unwrap(), p);
         }
     }
 

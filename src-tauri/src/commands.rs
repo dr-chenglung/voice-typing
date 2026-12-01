@@ -13,6 +13,8 @@ use crate::config::Config;
 use crate::history::{self, HistoryEntry};
 use crate::profiles::{Kind, Profile, ProfileList};
 use crate::transcribe;
+use crate::tray;
+use crate::vocab::VocabFallback;
 
 #[derive(Serialize)]
 pub struct ConfigView {
@@ -109,7 +111,11 @@ pub fn save_config(
         apply_update(&mut c, update);
         c.clone()
     };
-    snapshot.save(&app).map_err(|e| e.to_string())
+    snapshot.save(&app).map_err(|e| e.to_string())?;
+    // 已放掉 Config 的鎖才呼叫托盤 API（鎖的順序規則見 CLAUDE.md）。
+    // 同步托盤選單的「翻譯模式」勾選狀態；閒置時一併更新提示文字。
+    tray::refresh_mode(&app, snapshot.translate_mode_active, &snapshot.mode_label());
+    Ok(())
 }
 
 /// 把設定頁的一般欄位套用到 `Config`。API 連線（`stt_*`／`llm_*`）不在這裡：它們只能經由
@@ -161,10 +167,23 @@ pub fn list_profiles(cfg: State<'_, Arc<Mutex<Config>>>, kind: Kind) -> ProfileL
 pub fn save_profile(
     app: AppHandle,
     cfg: State<'_, Arc<Mutex<Config>>>,
+    fallback: State<'_, VocabFallback>,
     kind: Kind,
     profile: Profile,
 ) -> Result<Profile, String> {
-    change_profiles(&app, &cfg, kind, |l| l.upsert(kind, profile))
+    let saved = change_profiles(&app, &cfg, kind, |l| l.upsert(kind, profile))?;
+    // 使用者明確指定送或不送，「自動」記住的結果就不再適用；之後改回自動會重新試一次。
+    if !saved.vocab_mode.is_auto() {
+        fallback.forget(&saved.id);
+    }
+    Ok(saved)
+}
+
+/// 本次執行中被「自動」判定為帶詞彙會辨識出亂碼的 STT 連線 id（設定頁顯示提示用）。
+#[tauri::command]
+pub fn vocab_fallbacks(cfg: State<'_, Arc<Mutex<Config>>>, fallback: State<'_, VocabFallback>) -> Vec<String> {
+    let profiles = cfg.lock().unwrap().profiles.stt.profiles.clone();
+    fallback.remembered_ids(&profiles)
 }
 
 #[tauri::command]
@@ -387,7 +406,7 @@ mod tests {
 
 
     fn prof(id: &str, url: &str, key: &str, model: &str) -> Profile {
-        Profile { id: id.into(), name: id.into(), api_url: url.into(), api_key: key.into(), model: model.into() }
+        Profile { id: id.into(), name: id.into(), api_url: url.into(), api_key: key.into(), model: model.into(), vocab_mode: Default::default() }
     }
 
     fn cfg_with_two(kind: Kind) -> Config {

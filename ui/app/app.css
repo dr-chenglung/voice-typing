@@ -314,7 +314,7 @@ button.reveal:hover {
   border-color: #3b82f6;
 }
 
-/* ---- AI 整理風格（單選卡片） ---- */
+/* ---- AI 潤飾模式（單選卡片） ---- */
 .style-list {
   display: flex;
   flex-direction: column;
@@ -423,6 +423,20 @@ label.style-head {
   font-weight: 500;
 }
 
+/* 「詞彙已停用」：提醒用，不搶「使用中」的視覺 */
+.badge.muted {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+/* 個人詞彙頁「詞彙會用在哪裡」 */
+.plain-list {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
 /* ---- 主頁、歷史紀錄 ---- */
 .info-row {
   display: flex;
@@ -527,7 +541,7 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-/* ---- 多組 API 連線（語音辨識／AI 整理 API 頁） ---- */
+/* ---- 多組 API 連線（語音辨識／語言模型 API 頁） ---- */
 .card-head {
   display: flex;
   align-items: center;
@@ -640,4 +654,16 @@ button.profile-dot.on {
 .test-result {
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+/* 刪除這類不可復原的動作：紅色外框，放在表單標題右側，與「儲存」分開避免誤按 */
+button.danger {
+  background: #ffffff;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+button.danger:hover {
+  background: #fef2f2;
+  border-color: #ef4444;
 }

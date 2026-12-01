@@ -142,6 +142,27 @@ impl Config {
     /// 執行時真正要用的自訂提示詞：必須選了「自訂」**而且**文字非空白才回 `Some`。
     /// 選了自訂但文字不見了（檔案被刪、被清空）時回 `None`，由呼叫端退回內建風格，
     /// 避免把空的 system prompt 送給模型。
+    /// 目前的 AI 潤飾模式名稱，與設定頁（`ui/app/lib/settings.js` 的 `modeLabel`）用語相同：
+    /// 不使用 AI 潤飾／基本型／積極型／自訂／翻譯 → 目標語言。托盤提示與啟動說明都用這個。
+    pub fn mode_label(&self) -> String {
+        if self.translate_mode_active {
+            // 翻譯有開智慧排版時標註「積極型」，與設定頁勾選框的名稱一致。
+            if self.enable_formatting {
+                format!("翻譯 → {}（積極型）", self.target_language)
+            } else {
+                format!("翻譯 → {}", self.target_language)
+            }
+        } else if !self.enable_correction {
+            "不使用 AI 潤飾".to_string()
+        } else if self.use_custom_prompt {
+            "自訂".to_string()
+        } else if self.enable_formatting {
+            "積極型".to_string()
+        } else {
+            "基本型".to_string()
+        }
+    }
+
     pub fn active_custom_prompt(&self) -> Option<&str> {
         if self.use_custom_prompt && !self.custom_prompt.trim().is_empty() {
             Some(self.custom_prompt.as_str())
@@ -286,6 +307,7 @@ mod tests {
             api_url: url.into(),
             api_key: key.into(),
             model: model.into(),
+            vocab_mode: Default::default(),
         }
     }
 
@@ -317,6 +339,27 @@ mod tests {
             cfg.endpoint(Kind::Llm),
             Endpoint { api_url: "u2".into(), api_key: "k2".into(), model: "m2".into() }
         );
+    }
+
+    #[test]
+    fn mode_label_matches_settings_page_wording() {
+        let mut cfg: Config = toml::from_str("").unwrap();
+        cfg.translate_mode_active = false;
+        cfg.enable_correction = false;
+        assert_eq!(cfg.mode_label(), "不使用 AI 潤飾");
+        cfg.enable_correction = true;
+        cfg.enable_formatting = false;
+        cfg.use_custom_prompt = false;
+        assert_eq!(cfg.mode_label(), "基本型");
+        cfg.enable_formatting = true;
+        assert_eq!(cfg.mode_label(), "積極型");
+        cfg.use_custom_prompt = true;
+        assert_eq!(cfg.mode_label(), "自訂");
+        cfg.translate_mode_active = true;
+        cfg.target_language = "Japanese".into();
+        assert_eq!(cfg.mode_label(), "翻譯 → Japanese（積極型）");
+        cfg.enable_formatting = false;
+        assert_eq!(cfg.mode_label(), "翻譯 → Japanese");
     }
 
     #[test]
