@@ -49,7 +49,7 @@ pub fn build(app: &AppHandle, translate_mode_active: bool) -> tauri::Result<()> 
         .checked(translate_mode_active)
         .build(app)?;
     let menu = MenuBuilder::new(app)
-        .text(OPEN_ID, "開啟 VoiceTyping")
+        .text(OPEN_ID, "開啟 VoiceType")
         .text(HISTORY_ID, "歷史紀錄")
         .separator()
         .item(&translate_item)
@@ -150,7 +150,7 @@ pub fn open_main_window(app: &AppHandle, page: Option<&str>) {
         MAIN_WINDOW,
         WebviewUrl::App("app/index.html".into()),
     )
-    .title("VoiceTyping")
+    .title("VoiceType")
     .inner_size(960.0, 640.0)
     .min_inner_size(820.0, 560.0)
     .resizable(true)

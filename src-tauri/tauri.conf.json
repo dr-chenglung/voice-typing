@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VoiceTyping",
+  "productName": "VoiceType",
   "version": "0.3.0",
   "identifier": "com.clhuang.voicetyping",
   "build": {
