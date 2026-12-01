@@ -11,7 +11,7 @@ export async function load(section) {
   section.innerHTML = `
     <h1 class="page-title">關於</h1>
     <div class="card">
-      <h2 class="card-title">VoiceTyping</h2>
+      <h2 class="card-title">VoiceType</h2>
       <p>版本 ${esc(version)}</p>
       <p>按熱鍵說話，自動轉成文字並輸入到目前的視窗。</p>
       <p class="hint">新舊版本不能同時執行，兩者會使用同一個熱鍵。</p>

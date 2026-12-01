@@ -97,7 +97,7 @@ fn main() {
             // 用語與設定頁一致：語音辨識（ASR，模型不一定是 Whisper）／語言模型／AI 潤飾模式。
             println!("語音辨識（ASR）: {} | 語言模型: {}", cfg.stt_model, cfg.llm_model);
             println!("AI 潤飾模式: {}", cfg.mode_label());
-            println!("常駐系統托盤；於托盤選單按「開啟 VoiceTyping」可調整設定、按「結束」可離開。");
+            println!("常駐系統托盤；於托盤選單按「開啟 VoiceType」可調整設定、按「結束」可離開。");
             println!("===============================================");
 
             let initial_translate_mode = cfg.translate_mode_active;

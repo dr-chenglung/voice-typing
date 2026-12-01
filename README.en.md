@@ -1,8 +1,8 @@
-# VoiceTyping
+# VoiceType
 
 [繁體中文](./README.md) | **English**
 
-VoiceTyping is a small Windows desktop tool that lets you type with your voice in any app.
+VoiceType is a small Windows desktop tool that lets you type with your voice in any app.
 
 Press a hotkey to start recording, press it again to stop. The tool sends the audio to a speech-to-text service (Groq Whisper by default), lets a language model do a light clean-up of the text (Groq LLM by default), and then types the result into the input box that has focus.
 
@@ -22,7 +22,7 @@ The tool runs in the Windows system tray (the notification area at the bottom-ri
 
 ## Download and install
 
-Download the latest `VoiceTyping_<version>_x64-setup.exe` from [Releases](https://github.com/dr-chenglung/voice-typing/releases) and run it. You can also build the tool from source (see [Build and run](#build-and-run)).
+Download the latest `VoiceType_<version>_x64-setup.exe` from [Releases](https://github.com/dr-chenglung/voice-typing/releases) and run it. You can also build the tool from source (see [Build and run](#build-and-run)).
 
 > **About the Windows SmartScreen warning**: the installer is **not code-signed** (a signing certificate has a yearly fee). Because of this, Windows shows a blue "Windows protected your PC" warning the first time you run it. This warning means "this publisher has no certificate". It does not mean that malware was found. To continue, click **"More info"** and then **"Run anyway"**. If you do not want to do this, build the tool from source instead.
 
@@ -35,7 +35,7 @@ Download the latest `VoiceTyping_<version>_x64-setup.exe` from [Releases](https:
 
 ## Settings
 
-You enter API keys only in the **settings window**. Right-click the tray icon, choose **"Open VoiceTyping"**, and fill in the API keys and other options on pages such as "Speech recognition API" and "AI clean-up API". Saved settings take effect right away. The only exception is the hotkey: after you change it, you must restart the program. Environment variables are not supported.
+You enter API keys only in the **settings window**. Right-click the tray icon, choose **"Open VoiceType"**, and fill in the API keys and other options on pages such as "Speech recognition API" and "AI clean-up API". Saved settings take effect right away. The only exception is the hotkey: after you change it, you must restart the program. Environment variables are not supported.
 
 ![Speech recognition API page: API key, endpoint URL and model](docs/screenshots/main-stt.png)
 
@@ -76,7 +76,7 @@ cargo tauri build         # build the release installer (NSIS) and a standalone 
 3. Press **Right Alt**. You hear a short start sound, and a **recording capsule** appears at the bottom center of the screen. It shows a waveform that moves with your voice and the recording time. Speak, then press **Right Alt** again to stop.
 4. The capsule shows "Processing…". After a few seconds, the cleaned-up text is typed at the cursor. If the whole recording has no speech, the program skips it and does not send it for recognition.
 5. Right-click the tray icon to open the menu:
-   - **Open VoiceTyping**: opens the main window. Use the left sidebar to switch pages: Home (setup reminders, current settings, translation mode switch, latest result), Speech recognition API, AI clean-up API, AI clean-up style, Translation mode, Personal vocabulary, History, General settings (hotkey, settings file location) and About.
+   - **Open VoiceType**: opens the main window. Use the left sidebar to switch pages: Home (setup reminders, current settings, translation mode switch, latest result), Speech recognition API, AI clean-up API, AI clean-up style, Translation mode, Personal vocabulary, History, General settings (hotkey, settings file location) and About.
    - **History**: opens the main window on the History page. You can browse past results (saved on disk), search them, and copy any item. Translated items show the target language and the original text. You can also clear all history with one click.
    - **Quit**: exits the program.
 
@@ -139,7 +139,7 @@ Backend (`src-tauri/src/`):
 | `transcribe.rs` | Speech-to-text, LLM clean-up and translation |
 | `controller.rs` | State machine, processing pipeline (clean-up or translation), fallback when something fails |
 | `typer.rs` | Outputs text by pasting from the clipboard (Ctrl+V), which avoids problems with Chinese input methods; falls back to typing with `enigo` |
-| `tray.rs` | Tray icon, tooltip, menu (Open VoiceTyping / History / Quit), opens the main window |
+| `tray.rs` | Tray icon, tooltip, menu (Open VoiceType / History / Quit), opens the main window |
 | `overlay.rs` | Life cycle of the recording capsule window (show / hide / position / no-activate / mode color) and live volume updates |
 | `history.rs` | Reads and writes text history (`app_data_dir()/history.json`, including translation fields) |
 | `notify.rs` | Shows Windows notifications when a background task fails |
