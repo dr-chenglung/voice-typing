@@ -19,7 +19,13 @@ const timerEl = document.getElementById("timer");
 const warningEl = document.getElementById("warning");
 const warningTextEl = document.getElementById("warning-text");
 
-const bars = Array.from({ length: BAR_COUNT }, () => barsEl.appendChild(document.createElement("span")));
+// 每根條記下自己離中間多近（中間 1、兩端 0），CSS 依此把顏色從兩側的 --accent 漸變到中間的 --accent-mid。
+const center = (BAR_COUNT - 1) / 2;
+const bars = Array.from({ length: BAR_COUNT }, (_, i) => {
+  const span = document.createElement("span");
+  span.style.setProperty("--mid", (1 - Math.abs(i - center) / center).toFixed(3));
+  return barsEl.appendChild(span);
+});
 
 let barState = createBarState();
 let heights = new Array(BAR_COUNT).fill(0);
@@ -56,7 +62,6 @@ function render() {
   for (let i = 0; i < BAR_COUNT; i++) {
     const h = heights[i];
     bars[i].style.transform = `scaleY(${(MIN_SCALE + h * (1 - MIN_SCALE)).toFixed(3)})`;
-    bars[i].style.opacity = (0.7 + h * 0.3).toFixed(2);
   }
   if (startedAt !== null) {
     const t = formatElapsed(performance.now() - startedAt);

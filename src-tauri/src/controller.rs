@@ -1,5 +1,5 @@
 //! 流程協調（規格第 6 節狀態機）。
-//! 在獨立執行緒接收熱鍵 toggle 訊號，管理 cpal 錄音串流，並在停止後跑
+//! 在獨立執行緒接收熱鍵事件（按下／放開／組合鍵，見 `hotkey.rs`），管理 cpal 錄音串流，並在停止後跑
 //! STT → （校正或翻譯，依設定檔的 translate_mode_active 決定）→ enigo 的管線。
 //! 網路請求用內建的 tokio runtime 以 block_on 執行；本執行緒即「背景工作執行緒」，
 //! 不會阻塞熱鍵監聽或主執行緒（托盤/overlay）。
@@ -9,15 +9,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio::{self, Recorder};
 use crate::config::Config;
 use crate::history;
+use crate::hotkey::HotkeyEvent;
 use crate::notify;
 use crate::sound;
 use crate::state::{AppState, OutputMode};
 use crate::transcribe;
+use crate::vocab::{self, VocabFallback, VocabPlan};
 use crate::typer;
 use crate::{overlay, status, tray};
 
@@ -41,7 +43,7 @@ impl Output {
     }
 }
 
-pub fn run(rx: Receiver<()>, app: AppHandle, cfg: Arc<Mutex<Config>>, meter: Arc<audio::Meter>) {
+pub fn run(rx: Receiver<HotkeyEvent>, app: AppHandle, cfg: Arc<Mutex<Config>>, meter: Arc<audio::Meter>) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -68,10 +70,14 @@ pub fn run(rx: Receiver<()>, app: AppHandle, cfg: Arc<Mutex<Config>>, meter: Arc
     // （即使錄音/處理中途去設定視窗改了開關，這次錄音仍照開始當下的值跑完）。
     let mut session_mode = OutputMode::Direct;
 
-    // 每收到一個訊號就推進狀態機。
-    while rx.recv().is_ok() {
-        match state {
-            AppState::Idle => {
+    // 這次錄音是由「還沒放開」的那一下按下開始的：放開時才知道是快速按一下（Toggle，繼續錄）
+    // 還是按住說話（放開就停），按住期間按了別的鍵則是組合鍵（取消這次錄音）。
+    let mut press_pending = false;
+
+    // 每收到一個熱鍵事件就推進狀態機（2026-12-01 起支援 Toggle 與按住說話，見 hotkey.rs）。
+    while let Ok(event) = rx.recv() {
+        match (state, event) {
+            (AppState::Idle, HotkeyEvent::Down) => {
                 let translate_mode_active = cfg.lock().unwrap().translate_mode_active;
                 let mode = if translate_mode_active {
                     OutputMode::Translate
@@ -82,6 +88,7 @@ pub fn run(rx: Receiver<()>, app: AppHandle, cfg: Arc<Mutex<Config>>, meter: Arc
                     Ok(r) => {
                         recorder = Some(r);
                         session_mode = mode;
+                        press_pending = true;
                         state = AppState::Recording;
                         set_state(&app, state, session_mode, &cfg);
                         sound::play_start();
@@ -93,49 +100,83 @@ pub fn run(rx: Receiver<()>, app: AppHandle, cfg: Arc<Mutex<Config>>, meter: Arc
                     }
                 }
             }
-            AppState::Recording => {
-                sound::play_stop();
-                state = AppState::Processing;
-                set_state(&app, state, session_mode, &cfg);
-
-                let rec = recorder.take().expect("Recording 狀態必有 recorder");
-                let snapshot = cfg.lock().unwrap().clone();
-                match process(&rt, &client, &snapshot, rec, session_mode, &app) {
-                    // 整段沒偵測到說話：不打字、不寫歷史，也刻意不發系統通知
-                    //（使用者自己知道剛剛沒講話，跳通知只是噪音），只留 log 後回 Idle。
-                    Ok(None) => println!("[controller] 本次錄音未偵測到說話，已略過辨識"),
-                    Ok(Some(out)) => {
-                        if let Err(e) = typer::type_text(&out.text) {
-                            flash_error(&app, &format!("輸入失敗: {e}"));
-                        } else {
-                            history::append(
-                                &app,
-                                &out.text,
-                                out.translated,
-                                &out.target_language,
-                                &out.source_text,
-                            );
-                            let _ = app.emit_to(tray::MAIN_WINDOW, "history-updated", ());
-                        }
-                    }
-                    Err(e) => flash_error(&app, &e.to_string()),
+            // Toggle 模式錄音中，再按一下：停止並處理。
+            (AppState::Recording, HotkeyEvent::Down) if !press_pending => {
+                finish(&rt, &client, &app, &cfg, &rx, &mut recorder, session_mode);
+                state = AppState::Idle;
+            }
+            (AppState::Recording, HotkeyEvent::Up { held }) if press_pending => {
+                press_pending = false;
+                if held {
+                    // 按住說話：放開就停止並處理。
+                    finish(&rt, &client, &app, &cfg, &rx, &mut recorder, session_mode);
+                    state = AppState::Idle;
                 }
-
-                // process() 是同步阻塞的，處理期間按下的熱鍵不會被下方 Processing 分支吃掉，
-                // 而是堆在 channel 裡；不清掉的話，回 Idle 後會被逐一補處理、突然開始一段
-                // 使用者沒預期的錄音。規格要求「處理中不重複觸發」，故這裡全部丟棄。
-                let dropped = rx.try_iter().count();
-                if dropped > 0 {
-                    println!("[controller] 已忽略處理期間按下的 {dropped} 次熱鍵");
-                }
-
+                // 快速按一下：維持錄音，等下一次按下再停止（Toggle）。
+            }
+            (AppState::Recording, HotkeyEvent::Combo) if press_pending => {
+                // 使用者是在按組合鍵（例如右 Ctrl＋C），不是要錄音：直接丟掉剛開始的錄音，
+                // 不送辨識、不發通知（Recorder 被丟掉時會停止串流並清空音量計）。
+                press_pending = false;
+                recorder = None;
+                println!("[hotkey] 偵測到組合鍵，已取消這次錄音");
                 state = AppState::Idle;
                 set_state(&app, state, session_mode, &cfg);
             }
-            // Processing 期間忽略訊號（規格：背景處理中不重複觸發）。
-            AppState::Processing => {}
+            // 其餘情況（閒置時的放開、Processing 期間的任何事件等）都忽略。
+            _ => {}
         }
     }
+}
+
+/// 停止錄音並跑完整管線（辨識 → 整理或翻譯 → 打字），結束時回到 Idle。
+fn finish(
+    rt: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
+    app: &AppHandle,
+    cfg: &Arc<Mutex<Config>>,
+    rx: &Receiver<HotkeyEvent>,
+    recorder: &mut Option<Recorder>,
+    session_mode: OutputMode,
+) {
+    sound::play_stop();
+    set_state(app, AppState::Processing, session_mode, cfg);
+
+    let rec = recorder.take().expect("Recording 狀態必有 recorder");
+    let snapshot = cfg.lock().unwrap().clone();
+    match process(rt, client, &snapshot, rec, session_mode, app) {
+        // 整段沒偵測到說話：不打字、不寫歷史，也刻意不發系統通知
+        //（使用者自己知道剛剛沒講話，跳通知只是噪音），只留 log 後回 Idle。
+        Ok(None) => println!("[controller] 本次錄音未偵測到說話，已略過辨識"),
+        Ok(Some(out)) => {
+            if let Err(e) = typer::type_text(&out.text) {
+                flash_error(app, &format!("輸入失敗: {e}"));
+            } else {
+                history::append(
+                    app,
+                    &out.text,
+                    out.translated,
+                    &out.target_language,
+                    &out.source_text,
+                );
+                let _ = app.emit_to(tray::MAIN_WINDOW, "history-updated", ());
+            }
+        }
+        Err(e) => flash_error(app, &e.to_string()),
+    }
+
+    // process() 是同步阻塞的，處理期間的熱鍵事件會堆在 channel 裡；不清掉的話，回 Idle 後
+    // 會被逐一補處理、突然開始一段使用者沒預期的錄音。規格要求「處理中不重複觸發」，故全部丟棄。
+    // （處理期間按下、處理完才放開的那一下，放開事件會在 Idle 收到並被忽略。）
+    let dropped = rx
+        .try_iter()
+        .filter(|e| *e == HotkeyEvent::Down)
+        .count();
+    if dropped > 0 {
+        println!("[controller] 已忽略處理期間按下的 {dropped} 次熱鍵");
+    }
+
+    set_state(app, AppState::Idle, session_mode, cfg);
 }
 
 /// 依狀態更新托盤圖示／tooltip，並同步 overlay 視窗：錄音中顯示麥克風、處理中顯示
@@ -148,11 +189,11 @@ fn set_state(app: &AppHandle, state: AppState, session_mode: OutputMode, cfg: &A
         AppState::Idle => {
             // 複製出需要的值再放掉鎖：tray API 會阻塞等主執行緒，若持鎖呼叫，
             // 跟主執行緒上 save_config/get_config 的鎖會互相卡死。
-            let (translate_mode_active, target_language) = {
+            let (translate_mode_active, mode_label) = {
                 let c = cfg.lock().unwrap();
-                (c.translate_mode_active, c.target_language.clone())
+                (c.translate_mode_active, c.mode_label())
             };
-            tray::set_idle_tooltip(app, translate_mode_active, &target_language);
+            tray::set_idle_tooltip(app, translate_mode_active, &mode_label);
             overlay::hide(app);
             status::publish(app, state);
         }
@@ -185,20 +226,47 @@ fn process(
     let Some(wav) = rec.stop_to_wav()? else {
         return Ok(None);
     };
-    let raw = rt.block_on(transcribe::transcribe(
-        client,
-        &stt_key,
-        &cfg.stt_api_url,
-        &cfg.stt_model,
-        &cfg.vocabulary,
-        wav,
-    ))
-    .map_err(|e| anyhow!(with_switch_hint(&e.to_string())))?;
-    if raw.is_empty() {
-        bail!("STT（Whisper）辨識結果為空：本次錄音可能沒有收到聲音、時間太短，或內容無法辨識，請確認麥克風音量後再試一次");
+    // 要不要送個人詞彙，看使用中那組 STT 連線的選項（設計：2026-12-01-stt-vocabulary-mode-design.md）。
+    // 這個選項只存在連線清單、不進 config.toml，所以這裡刻意讀 cfg.profiles（清單本來就在記憶體）。
+    let active = cfg.profiles.stt.active_profile();
+    let fallback = app.state::<VocabFallback>();
+    let plan = vocab::plan(
+        transcribe::has_stt_vocabulary(&cfg.vocabulary),
+        active.map(|p| p.vocab_mode).unwrap_or_default(),
+        active.is_some_and(|p| fallback.contains(p)),
+    );
+    let stt = |vocabulary: &str, wav: Vec<u8>| {
+        rt.block_on(transcribe::transcribe(
+            client,
+            &stt_key,
+            &cfg.stt_api_url,
+            &cfg.stt_model,
+            vocabulary,
+            wav,
+        ))
+        .map_err(|e| anyhow!(with_switch_hint(&e.to_string())))
+    };
+    let vocabulary = if plan == VocabPlan::Skip { "" } else { cfg.vocabulary.as_str() };
+    // 只有「自動」可能要重送，才需要留一份 WAV。
+    let retry_wav = (plan == VocabPlan::SendWithFallback).then(|| wav.clone());
+    let mut raw = stt(vocabulary, wav)?;
+    if let Some(wav) = retry_wav {
+        if vocab::looks_degenerate(&raw) {
+            // 帶詞彙辨識出亂碼：不帶詞彙重送一次，並在本次執行期間記住這組連線。
+            // 最後打出去的是正常文字、不算失敗，所以只記 log、不發通知（同「校正無產出不通知」）。
+            let head: String = raw.chars().take(60).collect();
+            println!("[asr] 帶詞彙的結果異常，改為不帶詞彙重送：{head}");
+            if let Some(p) = active {
+                fallback.remember(p);
+            }
+            raw = stt("", wav)?;
+        }
     }
-    // Whisper 原始辨識文字（未經校正/翻譯），印出供比對評估。
-    println!("[whisper] {raw}");
+    if raw.is_empty() {
+        bail!("語音辨識結果為空：本次錄音可能沒有收到聲音、時間太短，或內容無法辨識，請確認麥克風音量後再試一次");
+    }
+    // 語音辨識（ASR）的原始文字（未經校正/翻譯），印出供比對評估；模型不一定是 Whisper。
+    println!("[asr] {raw}");
 
     match mode {
         OutputMode::Direct => process_direct(rt, client, cfg, raw, app).map(Some),
@@ -237,7 +305,7 @@ fn process_direct(
         cfg.active_custom_prompt(),
     )) {
         Ok(c) if !c.is_empty() => {
-            println!("[corrected] {c}"); // 校正後文字，與上方 [whisper] 對照
+            println!("[corrected] {c}"); // 校正後文字，與上方 [asr] 對照
             Ok(Output::direct(c))
         }
         Ok(_) => {
@@ -283,7 +351,7 @@ fn process_translate(
         cfg.enable_formatting,
     )) {
         Ok(t) if !t.is_empty() => {
-            println!("[translated] {t}"); // 翻譯後文字，與上方 [whisper] 對照
+            println!("[translated] {t}"); // 翻譯後文字，與上方 [asr] 對照
             Ok(Output {
                 text: t,
                 translated: true,

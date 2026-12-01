@@ -1,14 +1,18 @@
-// 「語音辨識 API」「AI 整理 API」兩頁共用：上方是連線清單（點圓點切換使用中），下方編輯表單
+// 「語音辨識 API」「語言模型 API」兩頁共用：上方是連線清單（點圓點切換使用中），下方編輯表單
 //（含測試連線）。寫法依多頁面規劃書 §6.2：所有資料放在 state，每次變動就從 state 重畫整塊 HTML。
 // 驗證規則（名稱不可重複、不能刪除使用中…）都在 Rust 端，這裡只顯示它回傳的錯誤訊息。
 
 import * as api from "./api.js";
 import { escapeHtml as esc } from "./lib/html.js";
 import { endpointHost } from "./lib/settings.js";
-import { TEMPLATES, blankProfile, fromTemplate, formatTestResult, isFormDirty, resultFor } from "./lib/profiles.js";
+import { TEMPLATES, VOCAB_MODES, blankProfile, fromTemplate, formatTestResult, isFormDirty, resultFor, withDefaults } from "./lib/profiles.js";
 import { card, hint, keyInput, textInput, bindReveal } from "./form-page.js";
 
 const TEST_NOTE = "會實際呼叫一次 API，雲端服務會用掉一次請求額度。";
+const VOCAB_NOTE =
+  "個人詞彙可以幫助辨識專有名詞。少數服務帶了詞彙反而會辨識出亂碼；選「自動」時，程式發現亂碼會自動改成不送，一般不需要更改。";
+const VOCAB_FALLBACK_NOTICE =
+  "偵測到這組連線帶個人詞彙時辨識結果異常，本次執行期間已自動改成不送。如果每次都這樣，可以直接改成「不送」。";
 
 /**
  * @param {{ kind: "stt"|"llm", title: string, description: string, hintText?: string }} opts
@@ -27,12 +31,27 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
     formEntry: null, // 表單最近一次測試
     testing: false,
     status: { text: "", error: false },
+    // 只有語音辨識頁用得到：本次執行中「自動」判定帶詞彙會出亂碼的連線 id。
+    fallbacks: new Set(),
   };
+
+  /** 讀連線清單（補上 Rust 省略的預設值），語音辨識頁同時更新「詞彙已停用」的連線。 */
+  async function refreshList() {
+    const list = await api.listProfiles(kind);
+    state.list = { ...list, profiles: list.profiles.map(withDefaults) };
+    if (kind === "stt") {
+      try {
+        state.fallbacks = new Set(await api.vocabFallbacks());
+      } catch {
+        state.fallbacks = new Set(); // 只是提示，取不到不影響使用
+      }
+    }
+  }
 
   async function load(sec, context) {
     section = sec;
     ctx = context;
-    state.list = await api.listProfiles(kind);
+    await refreshList();
     state.status = { text: "", error: false };
     edit(state.list.profiles.find((p) => p.id === state.list.active) ?? state.list.profiles[0] ?? null);
   }
@@ -76,7 +95,7 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
     return `<div class="profile-row${editing ? " editing" : ""}" data-id="${esc(p.id)}">
       <button type="button" class="profile-dot${active ? " on" : ""}" data-activate="${esc(p.id)}"
         title="${active ? "使用中" : "設為使用中"}" aria-label="${active ? "使用中" : "設為使用中"}" aria-pressed="${active}"></button>
-      <span class="profile-name">${esc(p.name)}${active ? '<span class="badge">使用中</span>' : ""}</span>
+      <span class="profile-name">${esc(p.name)}${active ? '<span class="badge">使用中</span>' : ""}${state.fallbacks.has(p.id) ? '<span class="badge muted" title="${esc(VOCAB_FALLBACK_NOTICE)}">詞彙已停用</span>' : ""}</span>
       <span class="profile-model">${esc(p.model)}</span>
       <span class="profile-host">${esc(endpointHost(p.api_url))}</span>
       <span class="profile-test ${result ? (result.ok ? "ok" : "fail") : ""}" title="${esc(result?.text ?? "")}">${esc(result?.text ?? "")}</span>
@@ -109,11 +128,18 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
         ${hint("點左邊的圓點切換使用中的連線，點一列可在下方編輯。")}
       </div>
       <form class="card" novalidate>
-        <h2 class="card-title">${isNew ? "新增連線" : `編輯：${esc(state.saved.name)}`}</h2>
+        <div class="card-head">
+          <h2 class="card-title">${isNew ? "新增連線" : `編輯：${esc(state.saved.name)}`}</h2>
+          <div class="card-tools">
+            <button type="button" class="${isNew ? "secondary" : "danger"} small" id="${prefix}delete">${isNew ? "取消新增" : "刪除這組連線"}</button>
+          </div>
+        </div>
+        ${!isNew && state.fallbacks.has(state.saved.id) ? `<p class="hint warning-text" id="${prefix}vocab_notice">${esc(VOCAB_FALLBACK_NOTICE)}</p>` : ""}
         ${textInput(`${prefix}name`, "名稱", f.name, "例如 Groq、OpenAI")}
         ${keyInput(`${prefix}api_key`, "API Key", f.api_key, "例如 gsk_…；本機 API 隨便填一個字串即可")}
         ${textInput(`${prefix}api_url`, "API URL", f.api_url)}
         ${textInput(`${prefix}model`, "模型", f.model)}
+        ${kind === "stt" ? vocabSelect(prefix, f.vocab_mode) : ""}
         ${hintText ? hint(hintText) : ""}
         <div class="test-row">
           <button type="button" class="secondary" id="${prefix}test"${state.testing ? " disabled" : ""}>${state.testing ? "測試中…" : "測試連線"}</button>
@@ -121,7 +147,6 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
         </div>
         <p class="hint">${esc(TEST_NOTE)}</p>
         <div class="actions">
-          <button type="button" class="secondary" id="${prefix}delete">${isNew ? "取消" : "刪除"}</button>
           <button type="submit">儲存</button>
           <span class="status-text${state.status.error ? " error" : ""}" role="status">${esc(state.status.text)}</span>
         </div>
@@ -129,6 +154,13 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
 
     bindReveal(section);
     bind(prefix);
+  }
+
+  function vocabSelect(prefix, value) {
+    const options = VOCAB_MODES.map(
+      (m) => `<option value="${m.id}"${m.id === (value ?? "auto") ? " selected" : ""}>${esc(m.label)}</option>`,
+    ).join("");
+    return `<label>送個人詞彙給語音辨識<select id="${prefix}vocab_mode">${options}</select></label>${hint(VOCAB_NOTE)}`;
   }
 
   /** 表單上要顯示的測試結果：只有表單內容仍和測試時相同才顯示。 */
@@ -176,6 +208,10 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
       startNew(fromTemplate(kind, templateId, state.list.profiles));
     });
 
+    $("vocab_mode")?.addEventListener("change", (ev) => {
+      state.form.vocab_mode = ev.target.value;
+    });
+
     $("test").addEventListener("click", runTest);
     $("delete").addEventListener("click", remove);
     section.querySelector("form").addEventListener("submit", save);
@@ -189,7 +225,7 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
       setStatus(`切換失敗：${err}`, true);
       return;
     }
-    state.list = await api.listProfiles(kind);
+    await refreshList();
     const name = state.list.profiles.find((p) => p.id === id)?.name ?? "";
     setStatus(`已切換為「${name}」`);
     ctx.refreshStatus();
@@ -205,11 +241,11 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
       setStatus(`儲存失敗：${err}`, true);
       return;
     }
-    state.list = await api.listProfiles(kind);
+    await refreshList();
     const formEntry = state.formEntry;
     // 先測再存：表單上的測試結果改記到這組 id 上（顯示時仍會比對內容，存的值不同就不會出現）。
     if (formEntry && resultFor(formEntry, saved)) state.results.set(saved.id, formEntry);
-    edit(saved);
+    edit(withDefaults(saved));
     setStatus("已儲存");
     ctx.refreshStatus();
   }
@@ -229,7 +265,7 @@ export function makeProfilesPage({ kind, title, description, hintText = "" }) {
       return;
     }
     state.results.delete(id);
-    state.list = await api.listProfiles(kind);
+    await refreshList();
     edit(state.list.profiles.find((p) => p.id === state.list.active) ?? null);
     setStatus(`已刪除「${name}」`);
   }

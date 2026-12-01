@@ -50,3 +50,5 @@ export const deleteProfile = (kind, id) => invoke("delete_profile", { kind, id }
 export const setActiveProfile = (kind, id) => invoke("set_active_profile", { kind, id });
 /** 用表單目前的值實際呼叫一次 API：{ ok, elapsed_ms, message }。 */
 export const testProfile = (kind, profile) => invoke("test_profile", { kind, profile });
+/** 本次執行中被「自動」判定為帶個人詞彙會辨識出亂碼的語音辨識連線 id。 */
+export const vocabFallbacks = () => invoke("vocab_fallbacks");

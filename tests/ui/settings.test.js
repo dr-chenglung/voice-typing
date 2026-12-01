@@ -9,6 +9,10 @@ import {
   STYLE_CHOICES,
   styleChoiceFromConfig,
   configPatchForStyle,
+  MODE_CHOICES,
+  modeFromConfig,
+  configPatchForMode,
+  modeLabel,
   endpointHost,
   setupWarnings,
   planCustomSelection,
@@ -70,6 +74,7 @@ test("PRESET_LANGUAGES 與舊設定視窗的清單相同", () => {
 test("hotkeyLabel 顯示中文名稱，未知的熱鍵原樣顯示", () => {
   assert.equal(hotkeyLabel("right_alt"), "右 Alt");
   assert.equal(hotkeyLabel("right_ctrl"), "右 Ctrl");
+  assert.equal(hotkeyLabel("right_shift"), "右 Shift");
   assert.equal(hotkeyLabel("caps_lock"), "caps_lock");
 });
 
@@ -82,7 +87,7 @@ test("UPDATE_KEYS 的名稱與 Rust 的 ConfigUpdate 欄位完全一致", () => 
 
 test("STYLE_CHOICES 順序與名稱固定", () => {
   assert.deepEqual(STYLE_CHOICES.map((c) => c.id), ["none", "basic", "active", "custom"]);
-  assert.deepEqual(STYLE_CHOICES.map((c) => c.name), ["不使用 AI 整理", "基本型", "積極型", "自訂"]);
+  assert.deepEqual(STYLE_CHOICES.map((c) => c.name), ["不使用 AI 潤飾", "基本型", "積極型", "自訂"]);
 });
 
 test("styleChoiceFromConfig 四種組合", () => {
@@ -127,10 +132,10 @@ test("setupWarnings：語音辨識金鑰空白（含只有空白字元）", () =
 test("setupWarnings：整理用金鑰只在會用到時才檢查", () => {
   const noLlmKey = { ...filled, llm_api_key: "" };
   assert.deepEqual(setupWarnings({ ...noLlmKey, enable_correction: true }),
-    [{ message: "AI 整理 API 還沒有填金鑰", goTo: "llm" }]);
+    [{ message: "語言模型 API 還沒有填金鑰", goTo: "llm" }]);
   assert.deepEqual(setupWarnings({ ...noLlmKey, enable_correction: false, translate_mode_active: false }), []);
   assert.deepEqual(setupWarnings({ ...noLlmKey, enable_correction: false, translate_mode_active: true }),
-    [{ message: "AI 整理 API 還沒有填金鑰", goTo: "llm" }]);
+    [{ message: "語言模型 API 還沒有填金鑰", goTo: "llm" }]);
 });
 
 // 選「自訂」前的決策：文字框空白時不能先存檔，否則會把原本存好的提示詞蓋成空的。
@@ -152,4 +157,33 @@ test("planCustomSelection：文字有改過 → 先存再選用", () => {
 test("錯誤訊息與 Rust 端 validate_custom_prompt 的文字一致", () => {
   const rust = readFileSync(fileURLToPath(new URL("../../src-tauri/src/commands.rs", import.meta.url)), "utf8");
   assert.ok(rust.includes(EMPTY_CUSTOM_PROMPT_MESSAGE));
+});
+
+test("MODE_CHOICES：四種整理風格加上翻譯", () => {
+  assert.deepEqual(MODE_CHOICES.map((c) => c.id), ["none", "basic", "active", "custom", "translate"]);
+});
+
+test("modeFromConfig：翻譯模式開著時一律是 translate，否則依整理風格", () => {
+  const basic = { enable_correction: true, enable_formatting: false, use_custom_prompt: false };
+  assert.equal(modeFromConfig({ ...basic, translate_mode_active: true }), "translate");
+  assert.equal(modeFromConfig({ ...basic, translate_mode_active: false }), "basic");
+});
+
+test("configPatchForMode：選整理風格會關閉翻譯；選翻譯只開翻譯、不動整理欄位", () => {
+  assert.deepEqual(configPatchForMode("active"),
+    { enable_correction: true, enable_formatting: true, use_custom_prompt: false, translate_mode_active: false });
+  assert.deepEqual(configPatchForMode("translate"), { translate_mode_active: true });
+  for (const { id } of MODE_CHOICES) {
+    const cfg = { enable_correction: true, enable_formatting: false, use_custom_prompt: false, translate_mode_active: false };
+    assert.equal(modeFromConfig({ ...cfg, ...configPatchForMode(id) }), id);
+  }
+});
+
+test("modeLabel：翻譯模式附上目標語言，有開排版標註積極型", () => {
+  assert.equal(modeLabel({ translate_mode_active: true, target_language: "Japanese" }), "翻譯 → Japanese");
+  assert.equal(
+    modeLabel({ translate_mode_active: true, target_language: "Japanese", enable_formatting: true }),
+    "翻譯 → Japanese（積極型）",
+  );
+  assert.equal(modeLabel({ translate_mode_active: false, enable_correction: true, enable_formatting: true, use_custom_prompt: false }), "積極型");
 });

@@ -1,8 +1,8 @@
-// 主頁：設定提醒（缺東西時才出現）、目前使用的設定（附「更換」連結，翻譯模式可直接開關）、最近一筆輸出。
+// 主頁：設定提醒（缺東西時才出現）、目前使用的設定（只顯示，要修改請到左側對應的頁面）、最近一筆輸出。
 // 目前的錄音狀態由左下角的狀態列負責，這頁不再重複顯示。統計與 API 用量屬於之後的階段，先不做。
 import * as api from "../api.js";
 import { escapeHtml as esc } from "../lib/html.js";
-import { hotkeyLabel, STYLE_CHOICES, styleChoiceFromConfig, endpointHost, setupWarnings } from "../lib/settings.js";
+import { hotkeyLabel, modeLabel, endpointHost, setupWarnings } from "../lib/settings.js";
 import { latestEntry } from "../lib/history.js";
 import { activeName } from "../lib/profiles.js";
 
@@ -10,12 +10,8 @@ let section = null;
 let ctx = null;
 let listening = false;
 
-function changeButton(goTo) {
-  return `<button type="button" class="link" data-go="${esc(goTo)}">更換</button>`;
-}
-
-function infoRow(label, value, goTo) {
-  return `<div class="info-row"><span class="info-label">${esc(label)}</span><span class="info-value">${esc(value)}</span>${changeButton(goTo)}</div>`;
+function infoRow(label, value) {
+  return `<div class="info-row"><span class="info-label">${esc(label)}</span><span class="info-value">${esc(value)}</span></div>`;
 }
 
 /** 「連線名稱 · 模型 · 主機」，主機取自服務網址，一眼看得出是雲端還是自己的本機服務。 */
@@ -31,9 +27,8 @@ async function draw() {
     api.listProfiles("llm"),
   ]);
   const latest = latestEntry(history);
-  const style = STYLE_CHOICES.find((c) => c.id === styleChoiceFromConfig(cfg));
   const warnings = setupWarnings(cfg);
-  // 整理用的語言模型連線：不使用 AI 整理、而且翻譯也關著，才算「未使用」（翻譯會用到同一組連線）。
+  // 整理用的語言模型連線：不使用 AI 潤飾、而且翻譯也關著，才算「未使用」（翻譯會用到同一組連線）。
   const llmUnused = !cfg.enable_correction && !cfg.translate_mode_active;
 
   const warningHtml = warnings.length
@@ -51,19 +46,13 @@ async function draw() {
 
   section.innerHTML = `
     <h1 class="page-title">主頁</h1>
-    <p class="page-desc">按下 ${esc(hotkeyLabel(cfg.hotkey))} 開始錄音，再按一次結束，文字會自動輸入到目前的視窗。</p>
+    <p class="page-desc">按一下 ${esc(hotkeyLabel(cfg.hotkey))} 開始錄音、再按一下結束，或按住說話、放開結束，文字會自動輸入到目前的視窗。</p>
     ${warningHtml}
     <div class="card">
       <h2 class="card-title">目前使用</h2>
-      ${infoRow("語音辨識 API", connectionLabel(activeName(sttList), cfg.stt_model, cfg.stt_api_url), "stt")}
-      ${infoRow("AI 整理 API", llmUnused ? "未使用" : connectionLabel(activeName(llmList), cfg.llm_model, cfg.llm_api_url), "llm")}
-      ${infoRow("AI 整理風格", style.name, "style")}
-      <div class="info-row">
-        <span class="info-label">翻譯模式</span>
-        <span class="info-value"><label class="checkbox"><input type="checkbox" id="home_translate"${cfg.translate_mode_active ? " checked" : ""} />目標語言：${esc(cfg.target_language)}</label></span>
-        ${changeButton("translate")}
-      </div>
-      <span class="status-text" id="home_status" role="status"></span>
+      ${infoRow("語音辨識 API", connectionLabel(activeName(sttList), cfg.stt_model, cfg.stt_api_url))}
+      ${infoRow("語言模型 API", llmUnused ? "未使用" : connectionLabel(activeName(llmList), cfg.llm_model, cfg.llm_api_url))}
+      ${infoRow("AI 潤飾模式", modeLabel(cfg))}
     </div>
     <div class="card">
       <h2 class="card-title">最近一筆</h2>
@@ -73,22 +62,6 @@ async function draw() {
   for (const btn of section.querySelectorAll("button[data-go]")) {
     btn.addEventListener("click", () => ctx.navigate(btn.dataset.go));
   }
-
-  const toggle = section.querySelector("#home_translate");
-  toggle.addEventListener("change", async () => {
-    const wanted = toggle.checked;
-    try {
-      await api.saveFields({ translate_mode_active: wanted });
-    } catch (err) {
-      toggle.checked = !wanted;
-      const el = section.querySelector("#home_status");
-      el.textContent = `切換失敗：${err}`;
-      el.classList.add("error");
-      return;
-    }
-    ctx.refreshStatus();
-    await draw();
-  });
 
   const copyBtn = section.querySelector("#copy_latest");
   if (copyBtn) {

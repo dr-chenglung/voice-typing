@@ -9,7 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # 桌面應用框架：系統托盤、視窗管理、IPC（取代 tray-icon + tao + softbuffer 自封裝方案）
-tauri = { version = "2", features = ["tray-icon"] }
+# image-png：托盤圖示直接讀 icons/32x32.png（tauri 內建功能，不是新套件）
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 # 系統通知（Windows toast）：背景執行緒失敗時確保使用者看得到，托盤圖示短暫變色容易被忽略
 tauri-plugin-notification = "2"
 # 全域快捷鍵監聽（偵測右 Alt 等）

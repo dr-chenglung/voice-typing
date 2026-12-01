@@ -4,6 +4,7 @@
 
 import { PAGES, parsePage, createNavigator } from "./lib/router.js";
 import * as api from "./api.js";
+import { modeLabel } from "./lib/settings.js";
 
 const STORAGE_KEY = "voicetyping.page";
 const STATE_LABELS = { idle: "閒置", recording: "錄音中", processing: "處理中" };
@@ -62,16 +63,18 @@ function askConfirm(message) {
 
 // ---- 狀態列 ----
 let currentState = "idle";
-let modeText = "一般模式";
+let modeText = "";
 
 function renderStatusBar() {
   statusDot.className = `state-${currentState}`;
-  statusText.textContent = `${STATE_LABELS[currentState] ?? "閒置"} · ${modeText}`;
+  const label = STATE_LABELS[currentState] ?? "閒置";
+  statusText.textContent = modeText ? `${label} · ${modeText}` : label;
 }
 
 async function refreshStatusBar() {
   const cfg = await api.getConfig();
-  modeText = cfg.translate_mode_active ? `翻譯模式 → ${cfg.target_language}` : "一般模式";
+  // 與主頁「AI 潤飾模式」、托盤提示用同一套說法（基本型／翻譯 → English…）。
+  modeText = modeLabel(cfg);
   renderStatusBar();
 }
 
@@ -146,6 +149,18 @@ async function init() {
     renderStatusBar();
   });
   await api.listenSafely("navigate", (ev) => router.go(String(ev.payload)));
+  // 在托盤選單切換翻譯模式後：更新狀態列；目前這頁沒有未存修改的話也重新載入，
+  // 讓主頁、AI 潤飾模式頁顯示新的模式。有未存修改就不重載，免得弄丟使用者正在打的內容。
+  await api.listenSafely("config-changed", async () => {
+    await refreshStatusBar().catch(() => {});
+    const id = router.current();
+    if (!id || currentModule?.isDirty?.()) return;
+    try {
+      await currentModule.load(document.getElementById(`page-${id}`), ctx);
+    } catch {
+      /* 重新載入失敗就維持原畫面 */
+    }
+  });
 
   // Rust 開啟視窗時若指定了頁面，會注入 window.__INITIAL_PAGE__，優先於網址 hash。
   const initial = window.__INITIAL_PAGE__ ? `#${window.__INITIAL_PAGE__}` : location.hash;

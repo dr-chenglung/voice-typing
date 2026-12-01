@@ -1,4 +1,4 @@
-// 多組 API 連線的純邏輯（範本、命名、測試結果格式），供語音辨識／AI 整理兩頁共用。
+// 多組 API 連線的純邏輯（範本、命名、測試結果格式），供語音辨識／語言模型兩頁共用。
 
 /**
  * 「從範本新增」的選項，只先填網址與模型，金鑰由使用者補。
@@ -29,8 +29,23 @@ export function uniqueName(base, profiles) {
   return `${base} ${n}`;
 }
 
+/**
+ * 語音辨識連線的「送個人詞彙」選項（Rust 端 `VocabMode`）。
+ * 設計見 docs/superpowers/specs/2026-12-01-stt-vocabulary-mode-design.md。
+ */
+export const VOCAB_MODES = [
+  { id: "auto", label: "自動（建議）" },
+  { id: "always", label: "完整送" },
+  { id: "never", label: "不送" },
+];
+
 export function blankProfile() {
-  return { id: "", name: "", api_url: "", api_key: "", model: "" };
+  return { id: "", name: "", api_url: "", api_key: "", model: "", vocab_mode: "auto" };
+}
+
+/** Rust 存檔時省略預設值（自動），讀回來補上，表單與「有沒有修改」的比較才一致。 */
+export function withDefaults(profile) {
+  return { ...profile, vocab_mode: profile.vocab_mode ?? "auto" };
 }
 
 /** 依範本產生一組尚未存檔的連線（id 空白＝新增）。 */
@@ -50,12 +65,13 @@ export function activeName(list) {
   return list.profiles.find((p) => p.id === list.active)?.name ?? "";
 }
 
-const FIELDS = ["name", "api_url", "api_key", "model"];
+const FIELDS = ["name", "api_url", "api_key", "model", "vocab_mode"];
 
 /** 表單和存檔時的內容是否不同；新增中（saved 為 null）時，任何欄位有填就算有修改。 */
 export function isFormDirty(form, saved) {
-  const base = saved ?? blankProfile();
-  return FIELDS.some((f) => (form[f] ?? "") !== (base[f] ?? ""));
+  const a = withDefaults(form);
+  const b = withDefaults(saved ?? blankProfile());
+  return FIELDS.some((f) => (a[f] ?? "") !== (b[f] ?? ""));
 }
 
 const TESTED_FIELDS = ["api_url", "api_key", "model"];
