@@ -1,5 +1,5 @@
 //! 浮動疊加視窗的生命週期管理（顯示/隱藏/定位/波形與警告推播/失效自動重建）。
-//! 膠囊本身（15 根波形條、秒數、音量警告、處理中進度條）由前端 `ui/overlay/` 以 DOM 繪製，這裡只管視窗與推播資料。
+//! 膠囊本身（9 根波形條、秒數、音量警告、處理中進度條）由前端 `ui/overlay/` 以 DOM 繪製，這裡只管視窗與推播資料。
 //!
 //! 視窗特性：
 //!   - Tauri 內建：always_on_top、skip_taskbar、transparent、decorations(false)、click-through
@@ -36,7 +36,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const WIN_W: f64 = 320.0; // 容納膠囊與上方的警告泡；固定大小，狀態切換時不需 resize／重新置中
 const WIN_H: f64 = 100.0;
-const BOTTOM_MARGIN: i32 = 32; // 距螢幕底部（視窗內膠囊下方另留 14px 透明邊給陰影，合計與舊版同高）
+/// 視窗下緣距「工作區域」（螢幕扣掉工作列）底部的距離，邏輯像素。視窗內膠囊下方另有 14px 透明邊給陰影，
+/// 所以膠囊與工作列之間看得到的空隙約 4 + 14 = 18px。
+/// 2026-12-02 使用者回報膠囊與工作列黏在一起：原本是「整個螢幕高度往上 32 實體像素」，沒扣工作列高度，
+/// 工作列較高或螢幕有縮放時膠囊就會貼上去，故改以工作區域定位並依縮放比例換算。
+const BOTTOM_GAP: f64 = 4.0;
 const TICK: Duration = Duration::from_millis(33); // ~30fps，與舊版 FRAME 一致
 /// 警告判斷比波形慢：每 8 個 tick（約 264ms）才重算一次，其餘沿用上次結果。
 const WARNING_EVERY_TICKS: u32 = 8;
@@ -87,7 +91,7 @@ struct OverlayShowPayload {
     elapsed_ms: u64,
 }
 
-/// meter 事件的 payload：15 段原始 RMS（未正規化）與目前的音量警告。
+/// meter 事件的 payload：`audio::BAR_COUNT`（9）段原始 RMS（未正規化）與目前的音量警告。
 #[derive(serde::Serialize, Clone)]
 struct MeterPayload {
     bars: Vec<f32>,
@@ -95,7 +99,7 @@ struct MeterPayload {
 }
 
 /// 在 setup 階段建立隱藏的疊加視窗，並啟動音量推播背景執行緒。
-/// `meter` 由音訊執行緒餵入樣本；這裡的背景執行緒每 tick 取 15 段波形與警告，以 `meter` 事件推給前端。
+/// `meter` 由音訊執行緒餵入樣本；這裡的背景執行緒每 tick 取 9 段波形與警告，以 `meter` 事件推給前端。
 pub fn create_window(app: &AppHandle, meter: Arc<Meter>) -> tauri::Result<()> {
     build_window(app, "overlay")?;
 
@@ -323,13 +327,15 @@ fn recreate(app: &AppHandle) {
     state.recreating.store(false, Ordering::Relaxed);
 }
 
-/// 定位到目前螢幕底部置中。
+/// 定位到目前螢幕工作區域（扣掉工作列）的底部置中，與工作列之間留 `BOTTOM_GAP` 的空隙。
+/// 工作區域的座標含螢幕本身的位置，所以在第二台螢幕上也會正確置中。
 fn place_at_bottom(window: &tauri::WebviewWindow) {
     if let Ok(Some(monitor)) = window.current_monitor() {
-        let ms = monitor.size();
+        let area = monitor.work_area();
+        let gap = (BOTTOM_GAP * monitor.scale_factor()).round() as i32;
         if let Ok(ws) = window.outer_size() {
-            let x = (ms.width as i32 - ws.width as i32) / 2;
-            let y = ms.height as i32 - ws.height as i32 - BOTTOM_MARGIN;
+            let x = area.position.x + (area.size.width as i32 - ws.width as i32) / 2;
+            let y = area.position.y + area.size.height as i32 - ws.height as i32 - gap;
             let _ = window.set_position(PhysicalPosition::new(x, y));
         }
     }

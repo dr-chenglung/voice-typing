@@ -3,15 +3,16 @@
 //   - "overlay-show"：每次顯示時送一次，payload { translate, seq, elapsed_ms }。
 //       重置波形、切換一般／翻譯配色、記下秒數起點；收到後在下一影格回報 "overlay-alive"（看門狗）。
 //       elapsed_ms 在視窗失效重建時為「已經錄了多久」，秒數才不會歸零。
-//   - "meter"：錄音中每 ~33ms 一次，payload { bars: 15 個原始 RMS, warning: "none"|"low"|"muted" }。
+//   - "meter"：錄音中每 ~33ms 一次，payload { bars: 9 個原始 RMS, warning: "none"|"low"|"muted" }。
 //   - "overlay-processing"：錄音結束、等待 STT／LLM 回傳，切成不確定進度條。
 // 波形的校準與平滑在 lib/bars.js；這裡只負責把狀態畫到 DOM 上。
 
-import { BAR_COUNT, createBarState, updateBars, formatElapsed } from "./lib/bars.js";
+import { BAR_COUNT, ENVELOPE, createBarState, updateBars, formatElapsed } from "./lib/bars.js";
 
 const WARNING_TEXT = { low: "聲音太小", muted: "收不到聲音" };
-const BAR_MAX_PX = 28; // 條高 3~28px（膠囊內高 38px），固定高度用 scaleY 縮放
-const MIN_SCALE = 3 / BAR_MAX_PX;
+const BAR_MAX_PX = 28; // 條最高 28px（膠囊內高 38px），固定高度用 scaleY 縮放
+// 安靜時的最低高度也跟著包絡線：中間約 6px、兩端約 4px，不說話時仍看得出中間高的山形。
+const MIN_SCALES = ENVELOPE.map((e) => (3 + 3 * e) / BAR_MAX_PX);
 
 const pill = document.getElementById("pill");
 const barsEl = document.getElementById("bars");
@@ -61,7 +62,8 @@ function resetForShow(translate) {
 function render() {
   for (let i = 0; i < BAR_COUNT; i++) {
     const h = heights[i];
-    bars[i].style.transform = `scaleY(${(MIN_SCALE + h * (1 - MIN_SCALE)).toFixed(3)})`;
+    const m = MIN_SCALES[i];
+    bars[i].style.transform = `scaleY(${(m + h * (1 - m)).toFixed(3)})`;
   }
   if (startedAt !== null) {
     const t = formatElapsed(performance.now() - startedAt);

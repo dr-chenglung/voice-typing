@@ -51,8 +51,8 @@ body.translate {
   height: 40px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 0 10px;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -79,13 +79,15 @@ body.translate {
 #rec {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
+/* 2026-12-02 使用者要求：9 根條（寬 3px、間距 2.5px；原本 15 根 2.5px／2px，同日依序試過 4px／3px、3px／3px），膠囊內距與間距收緊，
+   整體變短但條更明顯。條數與形狀見 lib/bars.js 的 BAR_COUNT／ENVELOPE。 */
 #bars {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 2.5px;
   height: 30px;
 }
 
@@ -94,11 +96,11 @@ body.translate {
 #bars span {
   --bar-color: color-mix(in srgb, var(--accent-mid) calc(var(--mid, 0) * 100%), var(--accent));
   display: block;
-  width: 2.5px;
+  width: 3px;
   height: 28px;
   border-radius: 999px;
   background: var(--bar-color);
-  transform: scaleY(0.107);
+  transform: scaleY(0.2);
   transform-origin: center;
 }
 
