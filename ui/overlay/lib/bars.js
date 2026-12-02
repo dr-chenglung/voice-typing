@@ -14,27 +14,24 @@ export const ENVELOPE = [0.4, 0.52, 0.68, 0.85, 1, 0.85, 0.68, 0.52, 0.4];
 
 const ABS_SILENCE = 0.0005; // 絕對靜音保險絲：低於此值視為無聲
 const DEAD = 0.1; // 死區：背景附近的小波動歸零，安靜時不抖動（2026-11-15 由 0.2 降到 0.1，讓小聲講話也看得出起伏）
-const ATTACK = 0.55; // 往上追的速度（快）
-const DECAY = 0.15; // 往下追的速度（慢）
+// 2026-12-02 使用者要求跳動幅度大一點（看預覽後選「彈跳感＋每根條各自變化」）：
+// ATTACK／DECAY 由 0.55／0.15 加快到 0.75／0.38，字與字之間條會明顯落下；
+// 每根條每次再乘上 JITTER_MIN~JITTER_MAX 的隨機倍率，9 根條高低錯落（各段時間很短、音量本來很接近，不加會一起動）。
+// 隨機倍率乘在音量上，安靜時音量為 0，條仍然靜止。
+const ATTACK = 0.75; // 往上追的速度（快）
+const DECAY = 0.38; // 往下追的速度（比上升慢）
 const SNAP_ZERO = 0.005; // 低於此值直接歸零，避免殘留微小的尾巴
-// 2026-12-02 使用者要求跳動幅度大一點（看預覽後選「高低差更大」；同日試過「彈跳感＋每根條隨機變化」後改回）：
-// CEIL_DECAY 由 0.99 改 0.97，峰值參考下降得快，一般音量也容易衝到頂；
-// SPREAD 把同一瞬間各條與平均值的差距放大，讓 9 根條高低錯落（各段時間很短、音量本來很接近，不放大會一起動）。
-const CEIL_DECAY = 0.97;
-const SPREAD = 2;
+const JITTER_MIN = 0.5;
+const JITTER_MAX = 1.15;
 
-/** 把各條與平均值的差距放大 `SPREAD` 倍，結果限制在 0~1；原本為 0 的條維持 0，安靜時不會被拉高。 */
-export function spreadLevels(levels) {
-  const mean = levels.reduce((a, b) => a + b, 0) / levels.length;
-  return levels.map((x) => (x > 0 ? Math.min(1, Math.max(0, mean + (x - mean) * SPREAD)) : 0));
-}
-
-export function createBarState() {
+/** @param {{ jitter?: () => number }} [opts] jitter：每根條每次的隨機倍率，測試時可換成固定值。 */
+export function createBarState({ jitter } = {}) {
   return {
     floor: 0.003,
     ceil: 0.03,
     seeded: false,
     heights: new Array(BAR_COUNT).fill(0),
+    jitter: jitter ?? (() => JITTER_MIN + Math.random() * (JITTER_MAX - JITTER_MIN)),
   };
 }
 
@@ -57,15 +54,15 @@ export function updateBars(state, raw) {
       state.seeded = true;
     }
     // floor：低於它（背景變安靜或字詞間空檔）較快往下追；高於它（講話）只極慢上升，
-    // 避免把語音本身吃進背景。ceil：瞬間追上新峰值，平時以 CEIL_DECAY 下降，且永遠高於 floor 一小段。
+    // 避免把語音本身吃進背景。ceil：瞬間追上新峰值，平時緩慢下降，且永遠高於 floor 一小段。
     state.floor += (peak - state.floor) * (peak < state.floor ? 0.1 : 0.01);
-    state.ceil = peak > state.ceil ? peak : Math.max(state.floor + 0.006, state.ceil * CEIL_DECAY);
+    state.ceil = peak > state.ceil ? peak : Math.max(state.floor + 0.006, state.ceil * 0.99);
     const span = Math.max(state.ceil - state.floor, 0.004);
-    const levels = raw.map((v) => {
+    targets = raw.map((v, i) => {
       const norm = Math.min(1, Math.max(0, (v - state.floor) / span));
-      return norm < DEAD ? 0 : (norm - DEAD) / (1 - DEAD);
+      const level = norm < DEAD ? 0 : (norm - DEAD) / (1 - DEAD);
+      return Math.min(1, level * state.jitter()) * (ENVELOPE[i] ?? 1);
     });
-    targets = spreadLevels(levels).map((level, i) => level * (ENVELOPE[i] ?? 1));
   }
 
   for (let i = 0; i < n; i++) {
