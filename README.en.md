@@ -174,3 +174,7 @@ node --test "tests/ui/*.test.js"
 - Output uses the clipboard, so the clipboard is used for a short moment while text is pasted. Text in the clipboard is restored afterwards; non-text content (such as an image) is not restored.
 - Silence detection looks at changes in volume. It cannot tell a human voice from music or TV sound, so with music in the background, silent recordings may still be sent for recognition.
 - Very short recordings (stopped within about 0.7 seconds) are skipped, because the start sound can be picked up by the microphone.
+
+## License
+
+This project is released under the MIT License. See [LICENSE](LICENSE).
